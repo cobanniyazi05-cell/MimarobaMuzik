@@ -774,7 +774,7 @@ function App() {
                 }, onClose: () => setShowChangeAdminPasscode(false) })),
             React.createElement("div", { className: "max-w-6xl mx-auto px-4 flex gap-1 overflow-x-auto pb-2" }, tabs.map(x => (React.createElement("button", { key: x.k, onClick: () => setTab(x.k), className: "text-sm whitespace-nowrap px-3 py-1.5", style: { borderRadius: "8px 8px 0 0", background: tab === x.k ? C.bg : "transparent", color: tab === x.k ? C.primary : "rgba(255,255,255,0.85)", fontWeight: tab === x.k ? 700 : 500, border: "none", cursor: "pointer" } }, x.t))))),
         React.createElement("main", { className: "max-w-6xl mx-auto px-4 py-6" },
-            tab === "panel" && React.createElement(PanelTab, { staff, students, lessons, payments, expenses, studentCredit, setStudents, role }),
+            tab === "panel" && React.createElement(PanelTab, { staff, students, lessons, payments, expenses, studentCredit, setStudents, role, ensureWeekLessons }),
             tab === "personel" && React.createElement(PersonelTab, { staff, setStaff, students, setStudents, lessons, setLessons, studentCredit }),
             tab === "ogrenciler" && React.createElement(OgrencilerTab, { students, setStudents, teachers, payments, setPayments, studentCredit, lessons, setLessons, role }),
             tab === "dersler" && React.createElement(DersTakvimiTab, { lessons, setLessons, students, ensureWeekLessons, teacherById, studentById, canMarkPas: true, isOwner: role === "kurucu", payouts, setPayouts, payments }),
@@ -794,13 +794,25 @@ function App() {
 
 /* ---------------- Panel Tab ---------------- */
 const GUN_TR = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"];
-function PanelTab({ staff, students, lessons, payments, expenses, studentCredit, setStudents, role }) {
+function PanelTab({ staff, students, lessons, payments, expenses, studentCredit, setStudents, role, ensureWeekLessons }) {
     const hideBank = role === "mudur";
+    useEffect(() => { if (ensureWeekLessons) ensureWeekLessons(currentWeekKey()); }, []);
     const aktifOgrenci = students.filter(s => s.status === "aktif");
     const borcluOgrenciler = aktifOgrenci.filter(s => studentCredit(s.id) < 0);
     const borcluSayisi = borcluOgrenciler.length;
     const bugun = toISODate(new Date());
     const bugunkuDersler = lessons.filter(l => l.date === bugun && !isDepartedLesson(l, students.find(s => s.id === l.studentId)));
+    // Bu haftanın dersleri: her ders yuvası bir kez sayılır (telafisi verilen mazeretli ders, telafi gününün haftasında sayılır)
+    const haftaKey = currentWeekKey();
+    const haftaDersleri = lessons.filter(l => {
+        if (isDepartedLesson(l, students.find(s => s.id === l.studentId))) return false;
+        const w = l.isTelafi ? weekKeyOf(fromISODate(l.date)) : l.weekKey;
+        if (w !== haftaKey) return false;
+        if (l.status === "mazeretli" && lessons.some(x => x.linkedTo === l.id)) return false;
+        return true;
+    });
+    const haftaPlanlanan = haftaDersleri.length;
+    const haftaIsaretlenmeyen = haftaDersleri.filter(l => l.status === "bekliyor").length;
     
     const thisWeek = currentWeekKey();
     const buHaftaOdemeler = payments.filter(p => weekKeyOf(fromISODate(p.date)) === thisWeek);
@@ -832,7 +844,8 @@ function PanelTab({ staff, students, lessons, payments, expenses, studentCredit,
     const headerBlock = React.createElement("div", { key: "header", style: Object.assign(Object.assign({}, cardStyle), { padding: "20px 24px", borderLeft: "4px solid " + C.primary }) },
         React.createElement("div", { className: "text-xs font-semibold", style: { color: C.inkSoft } }, bugunGunAdi + " · " + fmtDateTR(bugun)),
         React.createElement("h2", { className: "text-2xl mt-1", style: Object.assign(Object.assign({}, displayFont), { color: C.ink }) }, "Mimaroba Müzik Kursu"),
-        React.createElement("p", { className: "text-sm mt-1", style: { color: C.inkSoft } }, "Bugün " + bugunkuDersler.length + " ders planlandı."));
+        React.createElement("p", { className: "text-sm mt-1", style: { color: C.inkSoft } }, "Bu hafta " + haftaPlanlanan + " ders planlandı."),
+        React.createElement("p", { className: "text-sm mt-1", style: { color: haftaIsaretlenmeyen > 0 ? C.danger : C.inkSoft, fontWeight: haftaIsaretlenmeyen > 0 ? 600 : 400 } }, haftaIsaretlenmeyen + " dersin durumu işaretlenmedi."));
     const statsRow = React.createElement("div", { key: "stats", className: "grid grid-cols-2 md:grid-cols-4 gap-3" },
         React.createElement(StatCard, { label: "Aktif Öğrenci", value: aktifOgrenci.length }),
         React.createElement(StatCard, { label: "Öğretmen Sayısı", value: staff.filter(s => s.role === "ogretmen").length }),
