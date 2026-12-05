@@ -101,6 +101,7 @@
 
   const ADMIN_PASSCODE = "Mimaroba2026";
   const MUDUR_PASSCODE = "Mudur2026";
+  const MEMUR_PASSCODE = "1234";
 </script>
 
 <div id="root"></div>
@@ -194,6 +195,22 @@ function aidatHatirlatMsg(studentName, credit) {
     return "Merhaba, Mimaroba Müzik Kursu bilgilendirme mesajıdır. " + studentName + " adlı öğrencimizin ödemesi gecikmiştir. Yeni ayın aidatının ödenmesini rica ederiz. Mutlu ve Müzikli günler dileriz.";
 }
 
+function dersHatirlatMsg(st, lesson, time) {
+    const dersAdi = (lesson.isTelafi ? "telafi " : "") + (st.instrument ? st.instrument + " " : "") + "dersi";
+    return "Merhaba, " + fmtDateTR(lesson.date) + " tarihinde" + (time ? " saat " + time + "'de" : "") + " " + st.name + " isimli öğrencimizin " + dersAdi + " vardır. "
+        + "Öğrencimiz dersine katılım sağlamayacaksa; ders öğretmeninin aranması ve uygun telafi tarihi ayarlanması gerekmektedir. "
+        + "(Telafi hakkı ayda en fazla 2 ders saati sayısı kadardır) Aksi takdirde öğrencimizin 1 ders hakkı azalacaktır. "
+        + "Mimaroba Müzik Kursu olarak teşekkür eder, müzikli günler dileriz.";
+}
+// Hatırlatma, ders saatinden en az 24 saat önce işaretlendiyse true
+function reminderInTime(l, time) {
+    if (!l || !l.reminder || !l.reminder.at) return false;
+    const t = time && /^\d{1,2}:\d{2}$/.test(time) ? time.padStart(5, "0") : "00:00";
+    const dt = new Date(l.date + "T" + t + ":00");
+    return (dt.getTime() - Number(l.reminder.at)) >= HATIRLATMA_ON_SAAT * 3600 * 1000;
+}
+const ROL_ETIKET = { ogretmen: "Öğretmen", mudur: "Müdür", memur: "Memur", kurucu: "Kurucu" };
+
 const UCRET_BIREYSEL = 5400;
 const UCRET_BIREYSEL_CIFT = 10800;
 const UCRET_GRUP = 3600;
@@ -203,6 +220,11 @@ const OGRETMEN_BIREYSEL_SAAT = 650;
 const YENI_UCRET_BASLANGIC = "2026-11-02";      // Bu tarihten (dahil) itibaren geçerli
 const MAZERETSIZ_HAKEDIS = 200;                  // Bireysel ders: mazeretsiz gelmeyen öğrenci için öğretmene yansıyan tutar
 const MAZERETSIZ_HAKEDIS_GRUP = 100;             // Grup dersi: mazeretsiz gelmeyen öğrenci için öğretmene yansıyan tutar
+const MAZERETSIZ_HATIRLATMALI_ORAN = 0.5;        // Ders saatinden en az 24 saat önce hatırlatma işaretlendiyse: mazeretsiz derste öğretmene yansıyan normal ders ücreti oranı
+const MAZERETSIZ_HATIRLATMASIZ_ORAN = 1 / 3;     // Hatırlatma yapılmadıysa / 24 saatten az kala yapıldıysa: normal ders ücretinin 1/3'ü
+const MAZERETSIZ_KURAL_BASLANGIC = "2026-12-07"; // Bu tarihten (dahil) itibaren geçen derslerde yeni mazeretsiz hakediş kuralı geçerli
+const MEMUR_ADI = "Esma KIRTAY";
+const HATIRLATMA_ON_SAAT = 24;                   // Hatırlatma, ders saatinden en az bu kadar saat önce işaretlenmiş olmalı
 const SERDAR_UCAR_BIREYSEL_SAAT = 800;           // Sadece Serdar Uçar: ders başı ücret
 const DERS_SAATLERI = (() => { const a = []; for (let h = 8; h <= 21; h++) { a.push(String(h).padStart(2, "0") + ":00"); a.push(String(h).padStart(2, "0") + ":30"); } return a; })();
 const OGRETMEN_GRUP_OGRENCI = 450;
@@ -296,6 +318,7 @@ function Pill({ children, tone = "neutral" }) {
         danger: { background: C.dangerBg, color: C.danger },
         accent: { background: C.accentSoft, color: "#8a6a12" },
         primary: { background: "#EAE7F5", color: C.primary },
+        info: { background: "#DCEBFA", color: "#1F5C99" },
         warning: { background: "#FDE68A", color: "#8a5a00" },
     };
     return React.createElement("span", { className: "inline-block", style: Object.assign({ borderRadius: 999, padding: "3px 10px", fontSize: 12, fontWeight: 600 }, tones[tone]) }, children);
@@ -465,7 +488,7 @@ function ConnectionGate({ children }) {
 }
 
 /* ---------------- Giriş Ekranı ---------------- */
-function LoginScreen({ staff, kurucuPasscode, mudurPasscode, onLoginRole, onLoginTeacher }) {
+function LoginScreen({ staff, kurucuPasscode, mudurPasscode, memurPasscode, onLoginRole, onLoginTeacher }) {
     const [mode, setMode] = useState(null);
     const [passcode, setPasscode] = useState("");
     const [teacherId, setTeacherId] = useState("");
@@ -474,7 +497,7 @@ function LoginScreen({ staff, kurucuPasscode, mudurPasscode, onLoginRole, onLogi
     const teachers = staff.filter(s => s.role === "ogretmen" && s.status !== "ayrildi");
     function submitPasscode(e) {
         e.preventDefault();
-        const expected = mode === "kurucu" ? kurucuPasscode : mudurPasscode;
+        const expected = mode === "kurucu" ? kurucuPasscode : (mode === "memur" ? memurPasscode : mudurPasscode);
         if (passcode === expected) { setError(""); onLoginRole(mode); }
         else setError("Şifre yanlış.");
     }
@@ -495,9 +518,10 @@ function LoginScreen({ staff, kurucuPasscode, mudurPasscode, onLoginRole, onLogi
             !mode && (React.createElement("div", { className: "space-y-2" },
                 React.createElement("button", { style: Object.assign(Object.assign({}, btnStyle("primary")), { width: "100%" }), onClick: () => setMode("kurucu") }, "Kurucu Girişi"),
                 React.createElement("button", { style: Object.assign(Object.assign({}, btnStyle("primary")), { width: "100%" }), onClick: () => setMode("mudur") }, "Müdür Girişi"),
+                React.createElement("button", { style: Object.assign(Object.assign({}, btnStyle("primary")), { width: "100%" }), onClick: () => setMode("memur") }, "Memur Girişi"),
                 React.createElement("button", { style: Object.assign(Object.assign({}, btnStyle("ghost")), { width: "100%" }), onClick: () => setMode("teacher") }, "Öğretmen Girişi"))),
-            (mode === "kurucu" || mode === "mudur") && (React.createElement("form", { onSubmit: submitPasscode, className: "space-y-3" },
-                React.createElement("div", { className: "text-sm font-medium" }, mode === "kurucu" ? "Kurucu Girişi" : "Müdür Girişi"),
+            (mode === "kurucu" || mode === "mudur" || mode === "memur") && (React.createElement("form", { onSubmit: submitPasscode, className: "space-y-3" },
+                React.createElement("div", { className: "text-sm font-medium" }, mode === "kurucu" ? "Kurucu Girişi" : (mode === "memur" ? "Memur Girişi" : "Müdür Girişi")),
                 React.createElement("div", null,
                     React.createElement("label", { style: labelStyle }, "Şifre"),
                     React.createElement("input", { style: inputStyle, type: "password", value: passcode, onChange: e => setPasscode(e.target.value), autoFocus: true })),
@@ -651,9 +675,11 @@ function App() {
     const [kasaAdj, setKasaAdj] = useFirestoreList("kasa-duzeltme-list");
     const [kurucuPasscodeStored, setKurucuPasscodeStored, kurucuPasscodeLoaded] = useFirestoreDoc("kurucu-passcode", null);
     const [mudurPasscodeStored, setMudurPasscodeStored, mudurPasscodeLoaded] = useFirestoreDoc("mudur-passcode", null);
+    const [memurPasscodeStored, setMemurPasscodeStored, memurPasscodeLoaded] = useFirestoreDoc("memur-passcode", null);
     const effectiveKurucuPasscode = kurucuPasscodeStored || ADMIN_PASSCODE;
     const effectiveMudurPasscode = mudurPasscodeStored || MUDUR_PASSCODE;
-    const allLoaded = staffLoaded && studentsLoaded && lessonsLoaded && paymentsLoaded && expensesLoaded && payoutsLoaded && kurucuPasscodeLoaded && mudurPasscodeLoaded;
+    const effectiveMemurPasscode = memurPasscodeStored || MEMUR_PASSCODE;
+    const allLoaded = staffLoaded && studentsLoaded && lessonsLoaded && paymentsLoaded && expensesLoaded && payoutsLoaded && kurucuPasscodeLoaded && mudurPasscodeLoaded && memurPasscodeLoaded;
     const AUTH_KEY = "mimaroba-auth-v1";
     const [auth, setAuth] = useState(() => {
         try { return JSON.parse(localStorage.getItem(AUTH_KEY) || "null"); }
@@ -667,7 +693,9 @@ function App() {
     const [showBackup, setShowBackup] = useState(false);
 
     function loginRole(chosenRole) {
-        const next = { mode: chosenRole === "ogretmen" ? "teacher" : "admin", role: chosenRole, teacherId: null };
+        const next = chosenRole === "memur"
+            ? { mode: "admin", role: "mudur", memur: true, teacherId: null }   // Memur: müdürle aynı arayüz ve yetkiler
+            : { mode: chosenRole === "ogretmen" ? "teacher" : "admin", role: chosenRole, teacherId: null };
         setAuth(next);
         try { localStorage.setItem(AUTH_KEY, JSON.stringify(next)); } catch (e) { }
         setTab("panel");
@@ -684,6 +712,9 @@ function App() {
     }
 
     const teachers = useMemo(() => staff.filter(s => s.role === "ogretmen"), [staff]);
+    const actor = auth ? (auth.mode === "teacher"
+        ? { role: "ogretmen", name: (teachers.find(t => t.id === auth.teacherId) || {}).name || "Öğretmen" }
+        : (auth.memur ? { role: "memur", name: MEMUR_ADI } : { role: auth.role, name: auth.role === "kurucu" ? "Kurucu" : "Müdür" })) : null;
     useEffect(() => {
         if (!auth) return;
         const validTabs = auth.role === "kurucu" ? ["panel", "personel", "ogrenciler", "dersler", "odemeler", "hakedis", "giderler", "rapor", "ogrhakedis"]
@@ -754,7 +785,7 @@ function App() {
     }, [lessons, lessonsLoaded]);
 
     if (!allLoaded) return React.createElement("div", { className: "min-h-screen flex items-center justify-center", style: { color: C.inkSoft, background: C.bg } }, "Veriler yükleniyor…");
-    if (!auth) return React.createElement(LoginScreen, { staff: staff, kurucuPasscode: effectiveKurucuPasscode, mudurPasscode: effectiveMudurPasscode, onLoginRole: loginRole, onLoginTeacher: loginTeacher });
+    if (!auth) return React.createElement(LoginScreen, { staff: staff, kurucuPasscode: effectiveKurucuPasscode, mudurPasscode: effectiveMudurPasscode, memurPasscode: effectiveMemurPasscode, onLoginRole: loginRole, onLoginTeacher: loginTeacher });
 
     const teacherById = (id) => staff.find(s => s.id === id);
     const studentById = (id) => students.find(s => s.id === id);
@@ -780,7 +811,7 @@ function App() {
                     React.createElement("span", { className: "text-xs opacity-70 hidden sm:inline" }, "Kurs Yönetim Sistemi")),
                 React.createElement("div", { className: "flex items-center gap-2 flex-wrap" },
                     auth.mode === "admin" ? (React.createElement(React.Fragment, null,
-                        React.createElement("span", { className: "text-sm", style: { background: "rgba(255,255,255,0.12)", border: "1px solid rgba(255,255,255,0.3)", borderRadius: 8, padding: "6px 10px" } }, role === "kurucu" ? "Kurucu" : "Müdür"),
+                        React.createElement("span", { className: "text-sm", style: { background: "rgba(255,255,255,0.12)", border: "1px solid rgba(255,255,255,0.3)", borderRadius: 8, padding: "6px 10px" } }, role === "kurucu" ? "Kurucu" : (auth.memur ? "Memur: " + MEMUR_ADI : "Müdür")),
                         React.createElement("button", { onClick: () => setShowChangeAdminPasscode(true), className: "text-sm", style: { background: "transparent", color: "white", border: "1px solid rgba(255,255,255,0.4)", borderRadius: 8, padding: "6px 10px", cursor: "pointer" } }, "Şifre Değiştir"),
                         React.createElement("button", { onClick: () => setShowBackup(true), className: "text-sm", style: { background: "transparent", color: "white", border: "1px solid rgba(255,255,255,0.4)", borderRadius: 8, padding: "6px 10px", cursor: "pointer" } }, "Yedekle"))) : (React.createElement(React.Fragment, null,
                         React.createElement("span", { className: "text-sm", style: { background: "rgba(255,255,255,0.12)", border: "1px solid rgba(255,255,255,0.3)", borderRadius: 8, padding: "6px 10px" } },
@@ -793,8 +824,9 @@ function App() {
                     setShowChangePin(false);
                 }, onClose: () => setShowChangePin(false) })),
             showBackup && auth.mode === "admin" && (React.createElement(BackupModal, { data: { staff, students, lessons, payments, expenses, payouts, kasaAdj }, setters: { staff: setStaff, students: setStudents, lessons: setLessons, payments: setPayments, expenses: setExpenses, payouts: setPayouts, kasaAdj: setKasaAdj }, canRestore: role === "kurucu", onClose: () => setShowBackup(false) })),
-            showChangeAdminPasscode && auth.mode === "admin" && (React.createElement(AdminPasscodeModal, { currentPasscode: role === "kurucu" ? effectiveKurucuPasscode : effectiveMudurPasscode, onSave: (newPasscode) => {
+            showChangeAdminPasscode && auth.mode === "admin" && (React.createElement(AdminPasscodeModal, { currentPasscode: role === "kurucu" ? effectiveKurucuPasscode : (auth.memur ? effectiveMemurPasscode : effectiveMudurPasscode), onSave: (newPasscode) => {
                     if (role === "kurucu") setKurucuPasscodeStored(newPasscode);
+                    else if (auth.memur) setMemurPasscodeStored(newPasscode);
                     else setMudurPasscodeStored(newPasscode);
                     setShowChangeAdminPasscode(false);
                 }, onClose: () => setShowChangeAdminPasscode(false) })),
@@ -803,14 +835,14 @@ function App() {
             tab === "panel" && React.createElement(PanelTab, { staff, students, lessons, payments, expenses, studentCredit, setStudents, role, ensureWeekLessons }),
             tab === "personel" && React.createElement(PersonelTab, { staff, setStaff, students, setStudents, lessons, setLessons, studentCredit }),
             tab === "ogrenciler" && React.createElement(OgrencilerTab, { students, setStudents, teachers, payments, setPayments, studentCredit, lessons, setLessons, role }),
-            tab === "dersler" && React.createElement(DersTakvimiTab, { lessons, setLessons, students, ensureWeekLessons, teacherById, studentById, canMarkPas: true, isOwner: role === "kurucu", payouts, setPayouts, payments }),
+            tab === "dersler" && React.createElement(DersTakvimiTab, { lessons, setLessons, students, ensureWeekLessons, teacherById, studentById, canMarkPas: true, isOwner: role === "kurucu", payouts, setPayouts, payments, actor }),
             tab === "odemeler" && React.createElement(OdemelerTab, { students, payments, setPayments, studentCredit, staff, role, lessons }),
             tab === "hakedis" && React.createElement(HakedisTab, { lessons, students, teachers, payouts, setPayouts, canUnmark: role === "kurucu" }),
             tab === "giderler" && React.createElement(GiderlerTab, { expenses, setExpenses, payouts, teachers, role, payments, students, kasaAdj }),
             tab === "ogrhakedis" && React.createElement(OgrenciHakedisTab, { students, payments, lessons }),
             tab === "rapor" && React.createElement(RaporTab, { payments, payouts, expenses, kasaAdj, setKasaAdj, canAdjust: role === "kurucu", hideBank: role === "mudur", adjBy: "Kurucu (Niyazi Çoban)" }),
             tab === "ogretmen-dersler" && (activeTeacherId
-                ? React.createElement(DersTakvimiTab, { lessons, setLessons, students, ensureWeekLessons, teacherById, studentById, onlyTeacherId: activeTeacherId, canMarkPas: false, isOwner: false, payouts, setPayouts, payments, studentCredit })
+                ? React.createElement(DersTakvimiTab, { lessons, setLessons, students, ensureWeekLessons, teacherById, studentById, onlyTeacherId: activeTeacherId, canMarkPas: false, isOwner: false, payouts, setPayouts, payments, studentCredit, actor })
                 : React.createElement(EmptyState, { text: "Üstteki menüden bir öğretmen seçin." })),
             tab === "ogretmen-hakedis" && (activeTeacherId
                 ? React.createElement(HakedisTab, { lessons, students, teachers, payouts, setPayouts, onlyTeacherId: activeTeacherId })
@@ -1406,7 +1438,7 @@ function Row({ label, value }) { return React.createElement("div", { className: 
     React.createElement("span", { className: "font-medium" }, value)); }
 
 /* ---------------- Ders Takvimi & Yoklama Tab ---------------- */
-function DersTakvimiTab({ lessons, setLessons, students, ensureWeekLessons, teacherById, studentById, onlyTeacherId, canMarkPas, isOwner, payouts, setPayouts, payments, studentCredit }) {
+function DersTakvimiTab({ lessons, setLessons, students, ensureWeekLessons, teacherById, studentById, onlyTeacherId, canMarkPas, isOwner, payouts, setPayouts, payments, studentCredit, actor }) {
     const [weekKey, setWeekKey] = useState(currentWeekKey());
     const [telafiFor, setTelafiFor] = useState(null);
     const [telafiDate, setTelafiDate] = useState("");
@@ -1461,11 +1493,79 @@ function DersTakvimiTab({ lessons, setLessons, students, ensureWeekLessons, teac
         if (rec) setPayouts(payouts.map(p => p === rec ? Object.assign(Object.assign({}, p), { paid: false }) : p));
     }
 
+    // ---- Hatırlatma işareti: kim, ne zaman işaretledi ----
+    function markReminder(l) {
+        if (!actor) return;
+        if (isPaidLocked(l)) { alert(LOCK_MSG); return; }
+        const time = lessonTimeOf(l, studentById(l.studentId), byId);
+        const now = Date.now();
+        if (!reminderInTime({ date: l.date, reminder: { at: now } }, time)) {
+            if (!confirm("Ders saatine 24 saatten az kalmış. Bu hatırlatma 'zamanında' sayılmaz; öğrenci mazeretsiz gelmezse öğretmen hakedişi %50 yerine eski sabit tutar üzerinden hesaplanır.\n\nYine de 'Hatırlatıldı' olarak işaretlensin mi?")) return;
+        }
+        setLessons(lessons.map(x => x.id === l.id ? Object.assign({}, x, { reminder: { at: now, by: actor.name, role: actor.role } }) : x));
+    }
+    function clearReminder(l) {
+        if (!actor || actor.role === "ogretmen") return;
+        if (isPaidLocked(l)) { alert(LOCK_MSG); return; }
+        if (!confirm("Hatırlatıldı işareti kaldırılsın mı?")) return;
+        setLessons(lessons.map(x => { if (x.id !== l.id) return x; const n = Object.assign({}, x); delete n.reminder; return n; }));
+    }
+    function reminderNode(l) {
+        if (!l.reminder) {
+            return (l.status === "mazeretsiz" && l.date >= MAZERETSIZ_KURAL_BASLANGIC)
+                ? React.createElement("div", { className: "mt-1 text-xs", style: { color: C.danger } }, "24 saat öncesi hatırlatma yapılmadı") : null;
+        }
+        const rem = l.reminder;
+        const d = new Date(rem.at);
+        const stamp = fmtDateTR(toISODate(d)) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+        const inTime = reminderInTime(l, lessonTimeOf(l, studentById(l.studentId), byId));
+        const tone = rem.role === "ogretmen" ? "primary" : (rem.role === "mudur" ? "success" : (rem.role === "memur" ? "info" : "accent"));
+        return React.createElement("div", { className: "mt-1 flex flex-col gap-1 items-start" },
+            React.createElement(Pill, { tone }, "✔ Hatırlatıldı — " + (ROL_ETIKET[rem.role] || "") + ((rem.role === "ogretmen" || rem.role === "memur") && rem.by ? ": " + rem.by : "")),
+            React.createElement("span", { className: "text-xs", style: { color: C.inkSoft } }, stamp + (inTime ? " · 24 saat öncesinden ✓" : " · 24 saatten az kala (hakedişte geçersiz)")));
+    }
+
+    // ---- Telafi hakkı sınırı: satın alınan ders paketinin (4 ders) en fazla yarısı (2 ders) ----
+    function statusQuota(orig, statusName) {
+        const st = studentById(orig.studentId);
+        if (!st) return null;
+        const size = studentPackageSize(st);
+        const limit = Math.floor(size / 2);
+        const consumed = lessons.filter(x => x.studentId === orig.studentId && (x.status === "yapildi" || x.status === "mazeretsiz"));
+        const pkgOf = (l) => Math.floor(consumed.filter(c => c.id !== l.id && c.date < l.date).length / size);
+        const idx = pkgOf(orig);
+        const used = lessons.filter(x => x.studentId === orig.studentId && x.status === statusName && x.id !== orig.id && pkgOf(x) === idx).length;
+        return { used, limit, size };
+    }
+    function telafiQuota(orig) { return statusQuota(orig, "mazeretli"); }
+    function telafiQuotaBlocks(orig) {
+        const q = telafiQuota(orig);
+        if (q && q.used >= q.limit) {
+            alert("Telafi hakkı doldu.\n\nBu öğrencinin satın aldığı " + q.size + " derslik ödeme döneminde en fazla " + q.limit + " derse telafi tanımlanabilir ve bu dönemde " + q.used + " telafi zaten tanımlanmış. Bu ders için telafi tanımlanamaz.\n\nÖğrenci gelmeyecekse ders 'Mazeretsiz' (ders hakkı yanar) olarak işaretlenmelidir.");
+            return true;
+        }
+        return false;
+    }
+    function pasQuotaBlocks(orig) {
+        const q = statusQuota(orig, "pas");
+        if (q && q.used >= q.limit) {
+            alert("Pas hakkı doldu.\n\nBu öğrencinin satın aldığı " + q.size + " derslik ödeme döneminde en fazla " + q.limit + " derse pas işaretlenebilir ve bu dönemde " + q.used + " pas zaten işaretlenmiş. Bu ders pas işaretlenemez.");
+            return true;
+        }
+        return false;
+    }
+
     function setStatus(lessonId, status) {
         if (status === "pas" && !canMarkPas) { setShowPasWarning(true); return; }
+        if (status === "pas") {
+            const po = lessons.find(l => l.id === lessonId);
+            if (po && isPaidLocked(po)) { alert(LOCK_MSG); return; }
+            if (po && pasQuotaBlocks(po)) return;
+        }
         if (status === "mazeretli") {
             const orig = lessons.find(l => l.id === lessonId);
             if (orig && isPaidLocked(orig)) { alert(LOCK_MSG); return; }
+            if (orig && telafiQuotaBlocks(orig)) return;
             setTelafiFor(lessonId);
             setTelafiOrigDate(orig ? orig.date : null);
             setTelafiDate("");
@@ -1511,6 +1611,7 @@ function DersTakvimiTab({ lessons, setLessons, students, ensureWeekLessons, teac
         const orig = lessons.find(l => l.id === telafiFor);
         if (!orig) return;
         if (isPaidLocked(orig)) { alert(LOCK_MSG); return; }
+        if (telafiQuotaBlocks(orig)) return;
         telafiBusyRef.current = true;
         setTimeout(() => { telafiBusyRef.current = false; }, 1500);
         resetPayoutIfPaid(orig.teacherId, orig.isTelafi ? weekKeyOf(fromISODate(orig.date)) : orig.weekKey);
@@ -1583,7 +1684,8 @@ function DersTakvimiTab({ lessons, setLessons, students, ensureWeekLessons, teac
                         React.createElement(Td, { label: "Durum" },
                             isNextWeekTelafi 
                                 ? React.createElement(Pill, { tone: "warning" }, "Haftaya") 
-                                : React.createElement(Pill, { tone: statusMeta[last.status].tone }, telafiPasOther ? "Telafi pas" : statusMeta[last.status].label)),
+                                : React.createElement(Pill, { tone: statusMeta[last.status].tone }, telafiPasOther ? "Telafi pas" : statusMeta[last.status].label),
+                            reminderNode(last)),
                         React.createElement(Td, { className: "text-right lesson-actions" }, (isNextWeekTelafi && isPaidLocked(anchorLesson)) ? React.createElement("span", { title: "Bu dersin yoklaması, telafi tarihi olan " + fmtDateTR(last.date) + " günü işaretlenecek." }, React.createElement(Pill, { tone: "warning" }, "Telafi gününde işaretlenecek")) : isPaidLocked(last) ? React.createElement("span", { title: LOCK_MSG }, React.createElement(Pill, { tone: "neutral" }, "🔒 Hakediş ödendi")) : last.status === "bekliyor" ? (React.createElement("div", { className: "flex gap-1 justify-end flex-wrap" },
                             React.createElement("button", { style: btnStyle("primary"), onClick: () => setStatus(last.id, "yapildi") }, "Yapıldı"),
                             React.createElement("button", { style: btnStyle("accent"), onClick: () => setStatus(last.id, "mazeretli") }, "Mazeretli"),
@@ -1591,11 +1693,13 @@ function DersTakvimiTab({ lessons, setLessons, students, ensureWeekLessons, teac
                             React.createElement("button", { style: btnStyle("warning"), onClick: () => setStatus(last.id, "pas") }, "Pas"),
                             parent && !isPaidLocked(parent) && React.createElement("button", { style: btnStyle("ghost"), onClick: () => undoStatus(parent) }, "Mazereti İptal Et"),
                             canMarkPas && React.createElement("button", { style: btnStyle("ghost"), onClick: () => removeLesson(last) }, "Sil"),
-                            React.createElement(WaButton, { phone: st.phone, label: "Hatırlat", message: "Merhaba, Mimaroba Müzik Kursu mesajıdır. " + st.name + " adlı öğrencimizin " + fmtDateTR(last.date) + " tarihli dersini hatırlatmak isteriz. Mutlu ve müzikli günler dileriz." }))) : (React.createElement("button", { style: btnStyle("ghost"), onClick: () => undoStatus(last) }, "Geri Al")))));
+                            React.createElement(WaButton, { phone: st.phone, label: "Hatırlat", message: dersHatirlatMsg(st, last, lessonTimeOf(last, st, byId)) }),
+                            (!last.reminder ? React.createElement("button", { style: btnStyle("ghost"), onClick: () => markReminder(last) }, "✔ Hatırlatıldı İşaretle") : ((actor && actor.role !== "ogretmen") ? React.createElement("button", { style: btnStyle("ghost"), onClick: () => clearReminder(last) }, "Hatırlatmayı Kaldır") : null)))) : (React.createElement("button", { style: btnStyle("ghost"), onClick: () => undoStatus(last) }, "Geri Al")))));
                 }))))),
 
         telafiFor && (React.createElement(Modal, { title: "Telafi Dersi Planla", onClose: () => { setTelafiFor(null); setTelafiOrigDate(null); } },
             React.createElement("p", { className: "text-sm mb-3", style: { color: C.inkSoft } }, "Telafi dersi için sonraki 6 gün içinden (" + (telafiMinDate ? fmtDateTR(telafiMinDate) : "") + " – " + (telafiMaxDate ? fmtDateTR(telafiMaxDate) : "") + ") bir gün seçin."),
+            (function () { const o = lessons.find(l => l.id === telafiFor); const q = o ? telafiQuota(o) : null; return q ? React.createElement("p", { className: "text-xs mb-3", style: { color: C.inkSoft } }, "Telafi hakkı: bu ders paketinde " + (q.used + 1) + ". telafi (pakette en fazla " + q.limit + " telafi tanımlanabilir).") : null; })(),
             React.createElement("label", { style: labelStyle }, "Telafi Tarihi"),
             React.createElement("input", { style: inputStyle, type: "date", value: telafiDate, min: telafiMinDate, max: telafiMaxDate, onChange: e => setTelafiDate(e.target.value) }),
             React.createElement("div", { className: "flex justify-end gap-2 pt-4" },
@@ -1800,9 +1904,12 @@ function computeTeacherWeek(lessons, students, teacherId, weekKey, teacherName) 
     const special = isRusenAyaz(teacherName);
     const serdar = isSerdarUcar(teacherName);
     let yapilanSayisi = 0;
+    const byIdAll = {};
+    lessons.forEach(x => { byIdAll[x.id] = x; });
     const rows = weekLessons.map(l => {
         const st = students.find(s => s.id === l.studentId);
         let pay = 0;
+        let kural = "";
         if (l.status === "yapildi") {
             let dersUcreti = st && st.courseType === "grup" ? OGRETMEN_GRUP_OGRENCI : OGRETMEN_BIREYSEL_SAAT;
             if (serdar && !(st && st.courseType === "grup") && l.date >= YENI_UCRET_BASLANGIC) dersUcreti = SERDAR_UCAR_BIREYSEL_SAAT;
@@ -1813,10 +1920,24 @@ function computeTeacherWeek(lessons, students, teacherId, weekKey, teacherName) 
                 pay = dersUcreti;
             }
         } else if (l.status === "mazeretsiz" && l.date >= YENI_UCRET_BASLANGIC) {
-            pay = (st && st.courseType === "grup") ? MAZERETSIZ_HAKEDIS_GRUP : MAZERETSIZ_HAKEDIS;
+            if (l.date >= MAZERETSIZ_KURAL_BASLANGIC) {
+                let tam = st && st.courseType === "grup" ? OGRETMEN_GRUP_OGRENCI : OGRETMEN_BIREYSEL_SAAT;
+                if (serdar && !(st && st.courseType === "grup")) tam = SERDAR_UCAR_BIREYSEL_SAAT;
+                if (reminderInTime(l, lessonTimeOf(l, st, byIdAll))) {
+                    // 24 saat öncesinden hatırlatma işaretlenmiş: normal ders ücretinin %50'si
+                    pay = Math.round(tam * MAZERETSIZ_HATIRLATMALI_ORAN);
+                    kural = "yarim";
+                } else {
+                    // Hatırlatma yok ya da 24 saatten az kala yapılmış: normal ders ücretinin 1/3'ü
+                    pay = Math.round(tam * MAZERETSIZ_HATIRLATMASIZ_ORAN);
+                    kural = "ucte-bir";
+                }
+            } else {
+                pay = (st && st.courseType === "grup") ? MAZERETSIZ_HAKEDIS_GRUP : MAZERETSIZ_HAKEDIS;
+            }
         }
         total += pay;
-        return { lesson: l, student: st, pay };
+        return { lesson: l, student: st, pay, kural };
     });
     return { rows, total };
 }
@@ -1827,8 +1948,9 @@ function buildHakedisRowChains(rows, allTeacherLessons) {
     const telafiByOriginal = {};
     allTeacherLessons.forEach(l => { if (l.isTelafi && l.linkedTo) telafiByOriginal[l.linkedTo] = l; });
     const payById = {};
+    const kuralById = {};
     const studentById = {};
-    rows.forEach(r => { payById[r.lesson.id] = r.pay; studentById[r.lesson.id] = r.student; });
+    rows.forEach(r => { payById[r.lesson.id] = r.pay; kuralById[r.lesson.id] = r.kural || ""; studentById[r.lesson.id] = r.student; });
 
     function chainRootOf(l) {
         let current = l;
@@ -1851,7 +1973,7 @@ function buildHakedisRowChains(rows, allTeacherLessons) {
         const chain = buildChain(root);
         const rowPay = chain.reduce((sum, cl) => sum + (payById[cl.id] || 0), 0);
         const student = studentById[root.id] || studentById[r.lesson.id];
-        result.push({ chain, rowPay, student });
+        result.push({ chain, rowPay, student, kural: kuralById[chain[chain.length - 1].id] || "" });
     });
     result.sort((a, b) => a.chain[0].date.localeCompare(b.chain[0].date));
     return result;
@@ -1928,7 +2050,7 @@ function HakedisTab({ lessons, students, teachers, payouts, setPayouts, onlyTeac
                             React.createElement(Th, null, "Tür"),
                             React.createElement(Th, null, "Durum"),
                             React.createElement(Th, null, "Tutar"))),
-                    React.createElement("tbody", null, buildHakedisRowChains(rows, lessons.filter(l => l.teacherId === t.id)).map(({ chain, rowPay, student }) => {
+                    React.createElement("tbody", null, buildHakedisRowChains(rows, lessons.filter(l => l.teacherId === t.id)).map(({ chain, rowPay, student, kural }) => {
                         const first = chain[0];
                         const last = chain[chain.length - 1];
                         const dateNodes = [];
@@ -1951,11 +2073,11 @@ function HakedisTab({ lessons, students, teachers, payouts, setPayouts, onlyTeac
                             React.createElement(Td, null,
                                 last.status === "yapildi" && React.createElement(Pill, { tone: "success" }, telafiOtherWeek ? "Telafisi yapıldı" : "Yapıldı"),
                                 last.status === "mazeretli" && React.createElement(Pill, { tone: "accent" }, "Mazeretli (ücretsiz)"),
-                                last.status === "mazeretsiz" && React.createElement(Pill, { tone: "danger" }, telafiOtherWeek ? "Telafide mazeretsiz" : (rowPay > 0 ? "Mazeretsiz (" + fmtTL(rowPay) + ")" : "Mazeretsiz (ücretsiz)")),
+                                last.status === "mazeretsiz" && React.createElement(Pill, { tone: "danger" }, telafiOtherWeek ? "Telafide mazeretsiz" : (rowPay > 0 ? (kural === "yarim" ? "Mazeretsiz – hatırlatıldı (%50: " + fmtTL(rowPay) + ")" : "Mazeretsiz (" + fmtTL(rowPay) + ")") : "Mazeretsiz (ücretsiz)")),
                                 isNextWeekTelafiHakedis && React.createElement(Pill, { tone: "warning" }, "Haftaya"),
                                 (!isNextWeekTelafiHakedis && last.status === "bekliyor") && React.createElement(Pill, null, "Bekliyor"),
                                 last.status === "pas" && React.createElement(Pill, { tone: "warning" }, telafiOtherWeek ? "Telafi pas" : "Pas (ücretsiz)")),
-                            React.createElement(Td, { style: monoFont }, rowPay > 0 ? fmtTL(rowPay) : (telafiOtherWeek && last.status === "pas" ? fmtTL(0) : telafiOtherWeek ? React.createElement("span", { style: { fontSize: 12, fontFamily: "inherit", color: C.inkSoft } }, "Ücreti telafi gününe yansır") : "—")));
+                            React.createElement(Td, { style: monoFont }, rowPay > 0 ? (kural === "ucte-bir" ? React.createElement(React.Fragment, null, fmtTL(rowPay), React.createElement("div", { style: { fontSize: 11, fontFamily: "inherit", color: C.danger } }, "24 saat öncesi hatırlatma yapılmadı")) : fmtTL(rowPay)) : (telafiOtherWeek && last.status === "pas" ? fmtTL(0) : telafiOtherWeek ? React.createElement("span", { style: { fontSize: 12, fontFamily: "inherit", color: C.inkSoft } }, "Ücreti telafi gününe yansır") : "—")));
                     }))))));
         })))));
 }
