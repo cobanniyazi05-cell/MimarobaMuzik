@@ -775,24 +775,22 @@ function App() {
         if (toAdd.length > 0) setLessons([...lessons, ...toAdd]);
     }, [lessons, students, staff, setLessons]);
 
-    // Tek seferlik düzeltme (sadece Kurs Sahibi girişinde): ders günü değişen öğrencilerde geçmiş haftalara eklenen fazladan ders günleri temizlenir
+    // Ders günü değişikliği kaynaklı fazla dersleri temizler (geçmiş / değişikliğin yapıldığı hafta). Eski sürümle açık kalmış bir cihaz bu dersleri geri yazarsa tekrar silinir.
     const latestRef = useRef({});
     latestRef.current = { students, lessons, setStudents, setLessons };
-    const scheduleFixRef = useRef(false);
     useEffect(() => {
-        if (scheduleFixRef.current || !allLoaded || !auth || auth.role !== "kurucu" || auth.mode !== "admin") return;
-        scheduleFixRef.current = true;
+        if (!allLoaded || !auth) return;
         const timer = setTimeout(() => {
             const cur = latestRef.current;
             const plan = planScheduleFix(cur.students, cur.lessons);
-            if (plan.removeIds.length === 0 && Object.keys(plan.patches).length === 0) return;
-            if (!confirm("Ders günü değişikliği düzeltmesi:\n\n" + plan.report.join("\n") + "\n\nBu düzeltme uygulansın mı?")) { scheduleFixRef.current = false; return; }
-            const rm = new Set(plan.removeIds);
-            cur.setLessons(cur.lessons.filter(l => !rm.has(l.id)));
-            cur.setStudents(cur.students.map(st => plan.patches[st.id] ? Object.assign({}, st, plan.patches[st.id]) : st));
-        }, 2500);
+            const studentsNext = Object.keys(plan.patches).length > 0
+                ? cur.students.map(st => plan.patches[st.id] ? Object.assign({}, st, plan.patches[st.id]) : st) : cur.students;
+            const rm = new Set(plan.removeIds.concat(planScheduleEnforce(studentsNext, cur.lessons)));
+            if (studentsNext !== cur.students) cur.setStudents(studentsNext);
+            if (rm.size > 0) cur.setLessons(cur.lessons.filter(l => !rm.has(l.id)));
+        }, 2000);
         return () => clearTimeout(timer);
-    }, [allLoaded, auth]);
+    }, [allLoaded, auth, lessons, students]);
 
     // Aynı öğrenci + aynı gün + aynı tür (telafi/normal) mükerrer kayıtları tek kayda indirir
     useEffect(() => {
@@ -1974,6 +1972,25 @@ function planScheduleFix(students, lessons) {
         report.push("• " + st.name + ": " + extras.length + " fazladan " + GUNLER[base] + " dersi silinecek; eski ders günü " + GUNLER[wdOf(lastOld.date)] + ", yeni ders günü " + GUNLER[base] + " (" + fmtDateTR(SCHEDULE_FIX_CUTOFF) + " itibarıyla)" + (skipped ? " — " + skipped + " işaretlenmiş ders korunacak" : ""));
     });
     return { removeIds, patches, report };
+}
+
+// Ders günü geçmişi olan öğrencilerde: değişiklik tarihinden önceki haftalarda, o haftanın geçerli programında olmayan ve hiç işaretlenmemiş dersleri bulur
+function planScheduleEnforce(students, lessons) {
+    const out = [];
+    const wdOf = (iso) => (fromISODate(iso).getDay() + 6) % 7;
+    const byStudent = {};
+    students.forEach(st => { if ((st.scheduleHistory || []).length > 0) byStudent[st.id] = st; });
+    lessons.forEach(l => {
+        const st = byStudent[l.studentId];
+        if (!st || l.isTelafi || l.status !== "bekliyor") return;
+        const latestUntil = st.scheduleHistory.map(h => h.until).sort().slice(-1)[0];
+        const wk = l.weekKey || weekKeyOf(fromISODate(l.date));
+        if (wk >= latestUntil) return;
+        const sch = scheduleForWeek(st, wk);
+        if (!isSetDay(sch.d1) && !isSetDay(sch.d2)) return;
+        if (![sch.d1, sch.d2].filter(isSetDay).map(Number).includes(wdOf(l.date))) out.push(l.id);
+    });
+    return out;
 }
 
 function lessonTimeOf(l, student, byIdMap) {
