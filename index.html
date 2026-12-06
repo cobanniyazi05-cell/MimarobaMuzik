@@ -161,6 +161,18 @@ function dateForWeekday(weekKey, gunIndex) {
     return toISODate(d);
 }
 function currentWeekKey() { return weekKeyOf(new Date()); }
+// Ders günü/saati değişiklikleri bir sonraki haftanın pazartesisinden (dahil) itibaren geçerli olur
+function nextMondayISO() { return shiftWeekKey(currentWeekKey(), 1); }
+function isSetDay(d) { return d !== undefined && d !== null && d !== ""; }
+// Öğrencinin verilen haftada geçerli ders programı: scheduleHistory = [{ until, weeklyDayIndex, weeklyDayIndex2, weeklyTime, weeklyTime2 }]
+// "until" tarihinden (hariç) önceki haftalar eski programa göre, sonrası güncel programa göre çalışır.
+function scheduleForWeek(st, weekKey) {
+    const hist = ((st && st.scheduleHistory) || []).slice().sort((a, b) => a.until.localeCompare(b.until));
+    for (let i = 0; i < hist.length; i++) {
+        if (weekKey < hist[i].until) return { d1: hist[i].weeklyDayIndex, d2: hist[i].weeklyDayIndex2, t1: hist[i].weeklyTime, t2: hist[i].weeklyTime2 };
+    }
+    return { d1: st.weeklyDayIndex, d2: st.weeklyDayIndex2, t1: st.weeklyTime, t2: st.weeklyTime2 };
+}
 function shiftWeekKey(weekKey, delta) {
     const monday = fromISODate(weekKey);
     monday.setDate(monday.getDate() + delta * 7);
@@ -742,7 +754,8 @@ function App() {
             if (st.status !== "aktif") return;
             const stTeacher = staff.find(t => t.id === st.teacherId);
             if (stTeacher && stTeacher.status === "ayrildi") return;
-            const gunler = [st.weeklyDayIndex, st.weeklyDayIndex2].filter(d => d !== undefined && d !== null && d !== "");
+            const sch = scheduleForWeek(st, weekKey);
+            const gunler = [sch.d1, sch.d2].filter(isSetDay);
             let baslangicTarihi = st.firstLessonDate || st.registerDate;
             if (st.teacherSince && (!baslangicTarihi || st.teacherSince > baslangicTarihi)) baslangicTarihi = st.teacherSince;
             gunler.forEach(gun => {
@@ -751,7 +764,7 @@ function App() {
                 const pairKey = st.id + "|" + dersTarihi;
                 if (existingPairs.has(pairKey)) return;
                 existingPairs.add(pairKey);
-                const dersSaati = (Number(gun) === Number(st.weeklyDayIndex)) ? (st.weeklyTime || "") : (st.weeklyTime2 || "");
+                const dersSaati = (Number(gun) === Number(sch.d1)) ? (sch.t1 || "") : (sch.t2 || "");
                 toAdd.push({
                     id: uid("ders"), studentId: st.id, teacherId: st.teacherId, time: dersSaati,
                     date: dersTarihi, weekKey,
@@ -761,6 +774,25 @@ function App() {
         });
         if (toAdd.length > 0) setLessons([...lessons, ...toAdd]);
     }, [lessons, students, staff, setLessons]);
+
+    // Tek seferlik düzeltme (sadece Kurs Sahibi girişinde): ders günü değişen öğrencilerde geçmiş haftalara eklenen fazladan ders günleri temizlenir
+    const latestRef = useRef({});
+    latestRef.current = { students, lessons, setStudents, setLessons };
+    const scheduleFixRef = useRef(false);
+    useEffect(() => {
+        if (scheduleFixRef.current || !allLoaded || !auth || auth.role !== "kurucu" || auth.mode !== "admin") return;
+        scheduleFixRef.current = true;
+        const timer = setTimeout(() => {
+            const cur = latestRef.current;
+            const plan = planScheduleFix(cur.students, cur.lessons);
+            if (plan.removeIds.length === 0 && Object.keys(plan.patches).length === 0) return;
+            if (!confirm("Ders günü değişikliği düzeltmesi:\n\n" + plan.report.join("\n") + "\n\nBu düzeltme uygulansın mı?")) { scheduleFixRef.current = false; return; }
+            const rm = new Set(plan.removeIds);
+            cur.setLessons(cur.lessons.filter(l => !rm.has(l.id)));
+            cur.setStudents(cur.students.map(st => plan.patches[st.id] ? Object.assign({}, st, plan.patches[st.id]) : st));
+        }, 2500);
+        return () => clearTimeout(timer);
+    }, [allLoaded, auth]);
 
     // Aynı öğrenci + aynı gün + aynı tür (telafi/normal) mükerrer kayıtları tek kayda indirir
     useEffect(() => {
@@ -1178,6 +1210,22 @@ function OgrencilerTab({ students, setStudents, teachers, payments, setPayments,
                 leftDate: form.status === "ayrildi" ? (form.leftDate || toISODate(new Date())) : "",
             });
             delete normalized.newFee; delete normalized.newFeeDate;
+            // Ders günü / saati değişikliği: bir sonraki haftanın pazartesisinden itibaren geçerli; geçmiş ve bu hafta eski programda kalır
+            {
+                const oD = original ? [original.weeklyDayIndex, original.weeklyDayIndex2].filter(isSetDay).map(Number).sort() : [];
+                const nD = [normalized.weeklyDayIndex, normalized.weeklyDayIndex2].filter(isSetDay).map(Number).sort();
+                const timeDiff = (a, b) => !!a && (a || "") !== (b || "");   // boş saatin doldurulması değişiklik sayılmaz
+                const schedChanged = !!original && (oD.join(",") !== nD.join(",") || timeDiff(original.weeklyTime, normalized.weeklyTime) || timeDiff(original.weeklyTime2, normalized.weeklyTime2));
+                let hist2 = ((original && original.scheduleHistory) || []).map(h => Object.assign({}, h));
+                if (schedChanged) {
+                    const until = nextMondayISO();
+                    if (!hist2.some(h => h.until === until)) {
+                        hist2.push({ until, weeklyDayIndex: original.weeklyDayIndex, weeklyDayIndex2: isSetDay(original.weeklyDayIndex2) ? original.weeklyDayIndex2 : "", weeklyTime: original.weeklyTime || "", weeklyTime2: original.weeklyTime2 || "" });
+                    }
+                    hist2.sort((a, b) => a.until.localeCompare(b.until));
+                }
+                normalized.scheduleHistory = hist2;
+            }
             setStudents(students.map(s => s.id === editing ? normalized : s));
             if (setLessons) {
                 let nextLessons = lessons;
@@ -1193,7 +1241,8 @@ function OgrencilerTab({ students, setStudents, teachers, payments, setPayments,
                         if (l.status !== "bekliyor") return true;
                         if (l.date < normalizedFirstLesson) return false;
                         const haftaGunIndex = (fromISODate(l.date).getDay() + 6) % 7;
-                        return newDays.includes(haftaGunIndex);
+                        const schW = scheduleForWeek(normalized, l.weekKey || weekKeyOf(fromISODate(l.date)));
+                        return [schW.d1, schW.d2].filter(isSetDay).map(Number).includes(haftaGunIndex);
                     });
                 }
                 if (normalized.status === "ayrildi") {
@@ -1212,8 +1261,9 @@ function OgrencilerTab({ students, setStudents, teachers, payments, setPayments,
                         if (l.studentId !== editing || l.isTelafi || l.status !== "bekliyor" || l.date < todayT) return l;
                         const wd = (fromISODate(l.date).getDay() + 6) % 7;
                         let t = l.time || "";
-                        if (Number(normalized.weeklyDayIndex) === wd) t = normalized.weeklyTime || "";
-                        else if (normalized.weeklyDayIndex2 !== "" && normalized.weeklyDayIndex2 !== undefined && normalized.weeklyDayIndex2 !== null && Number(normalized.weeklyDayIndex2) === wd) t = normalized.weeklyTime2 || "";
+                        const schT = scheduleForWeek(normalized, l.weekKey || weekKeyOf(fromISODate(l.date)));
+                        if (isSetDay(schT.d1) && Number(schT.d1) === wd) t = schT.t1 || "";
+                        else if (isSetDay(schT.d2) && Number(schT.d2) === wd) t = schT.t2 || "";
                         if (t === (l.time || "")) return l;
                         changedTime = true;
                         return Object.assign({}, l, { time: t });
@@ -1292,7 +1342,8 @@ function OgrencilerTab({ students, setStudents, teachers, payments, setPayments,
                         React.createElement(Td, null, s.courseType === "bireysel" ? "Bireysel" : "Grup"),
                         React.createElement(Td, null,
                             GUNLER[s.weeklyDayIndex] + (s.weeklyTime ? " " + s.weeklyTime : ""),
-                            (s.weeklyDayIndex2 !== undefined && s.weeklyDayIndex2 !== null && s.weeklyDayIndex2 !== "") ? " + " + GUNLER[s.weeklyDayIndex2] + (s.weeklyTime2 ? " " + s.weeklyTime2 : "") : ""),
+                            (s.weeklyDayIndex2 !== undefined && s.weeklyDayIndex2 !== null && s.weeklyDayIndex2 !== "") ? " + " + GUNLER[s.weeklyDayIndex2] + (s.weeklyTime2 ? " " + s.weeklyTime2 : "") : "",
+                            (s.scheduleHistory || []).some(h => h.until > toISODate(new Date())) && React.createElement("div", { className: "text-xs", style: { color: C.inkSoft } }, "Yeni program " + fmtDateTR((s.scheduleHistory || []).filter(h => h.until > toISODate(new Date())).map(h => h.until).sort().slice(-1)[0]) + " tarihinden itibaren")),
                         React.createElement(Td, { style: monoFont }, fmtTL(s.fee)),
                         React.createElement(Td, null, credit < 0 ? React.createElement(Pill, { tone: "danger" }, Math.abs(credit), " ders borçlu") : React.createElement(Pill, { tone: "success" }, credit, " ders hakkı")),
                         React.createElement(Td, { className: "text-right whitespace-nowrap" },
@@ -1569,6 +1620,7 @@ function DersTakvimiTab({ lessons, setLessons, students, ensureWeekLessons, teac
         if (status === "pas" && !canMarkPas) { setShowPasWarning(true); return; }
         if (status === "pas") {
             const po = lessons.find(l => l.id === lessonId);
+            if (po && po.isTelafi) { alert("Telafi dersine gelmeyen öğrenci için pas işaretlenemez.\n\nÖğrenci telafi dersine gelmediyse 'Mazeretsiz' işaretleyin."); return; }
             if (po && isPaidLocked(po)) { alert(LOCK_MSG); return; }
             if (po && pasQuotaBlocks(po)) return;
         }
@@ -1610,7 +1662,7 @@ function DersTakvimiTab({ lessons, setLessons, students, ensureWeekLessons, teac
     }
 
     const telafiMinDate = telafiOrigDate ? addDays(telafiOrigDate, 1) : null;
-    const telafiMaxDate = telafiOrigDate ? addDays(telafiOrigDate, 6) : null;
+    const telafiMaxDate = (telafiOrigDate && !isOwner) ? addDays(telafiOrigDate, 6) : null;
 
     const telafiBusyRef = useRef(false);
     function confirmMazeret() {
@@ -1700,7 +1752,7 @@ function DersTakvimiTab({ lessons, setLessons, students, ensureWeekLessons, teac
                             React.createElement("button", { style: btnStyle("primary"), onClick: () => setStatus(last.id, "yapildi") }, "Yapıldı"),
                             React.createElement("button", { style: btnStyle("accent"), onClick: () => setStatus(last.id, "mazeretli") }, "Mazeretli"),
                             React.createElement("button", { style: btnStyle("danger"), onClick: () => setStatus(last.id, "mazeretsiz") }, "Mazeretsiz"),
-                            React.createElement("button", { style: btnStyle("warning"), onClick: () => setStatus(last.id, "pas") }, "Pas"),
+                            !last.isTelafi && React.createElement("button", { style: btnStyle("warning"), onClick: () => setStatus(last.id, "pas") }, "Pas"),
                             parent && !isPaidLocked(parent) && React.createElement("button", { style: btnStyle("ghost"), onClick: () => undoStatus(parent) }, "Mazereti İptal Et"),
                             canMarkPas && React.createElement("button", { style: btnStyle("ghost"), onClick: () => removeLesson(last) }, "Sil"),
                             React.createElement(WaButton, { phone: st.phone, label: "Hatırlat", message: dersHatirlatMsg(st, last, lessonTimeOf(last, st, byId)) }),
@@ -1708,7 +1760,7 @@ function DersTakvimiTab({ lessons, setLessons, students, ensureWeekLessons, teac
                 }))))),
 
         telafiFor && (React.createElement(Modal, { title: "Telafi Dersi Planla", onClose: () => { setTelafiFor(null); setTelafiOrigDate(null); } },
-            React.createElement("p", { className: "text-sm mb-3", style: { color: C.inkSoft } }, "Telafi dersi için sonraki 6 gün içinden (" + (telafiMinDate ? fmtDateTR(telafiMinDate) : "") + " – " + (telafiMaxDate ? fmtDateTR(telafiMaxDate) : "") + ") bir gün seçin."),
+            React.createElement("p", { className: "text-sm mb-3", style: { color: C.inkSoft } }, (isOwner ? "Kurs Sahibi olarak 6 gün sınırı olmadan, mazeret tarihinden sonraki (" + (telafiMinDate ? fmtDateTR(telafiMinDate) : "") + " ve sonrası) istediğiniz bir günü seçebilirsiniz." : "Telafi dersi için sonraki 6 gün içinden (" + (telafiMinDate ? fmtDateTR(telafiMinDate) : "") + " – " + (telafiMaxDate ? fmtDateTR(telafiMaxDate) : "") + ") bir gün seçin.")),
             (function () { const o = lessons.find(l => l.id === telafiFor); const q = o ? telafiQuota(o) : null; return q ? React.createElement("p", { className: "text-xs mb-3", style: { color: C.inkSoft } }, "Telafi hakkı: bu ders paketinde " + (q.used + 1) + ". telafi (pakette en fazla " + q.limit + " telafi tanımlanabilir).") : null; })(),
             React.createElement("label", { style: labelStyle }, "Telafi Tarihi"),
             React.createElement("input", { style: inputStyle, type: "date", value: telafiDate, min: telafiMinDate, max: telafiMaxDate, onChange: e => setTelafiDate(e.target.value) }),
@@ -1891,6 +1943,39 @@ const RUSEN_AYAZ_MUAFIYET = 6;
 function isRusenAyaz(teacherName) {
     return !!teacherName && teacherName.trim().toLocaleLowerCase("tr") === "ruşen ayaz";
 }
+// Ders günü değişikliğinde geçmiş haftalara yanlışlıkla eklenen (hiç işaretlenmemiş) ders günlerini bulur
+const SCHEDULE_FIX_NAMES = ["meryem şahin", "meyem şahin", "serra efek", "asel çebi", "sena gülsüm güney"];
+const SCHEDULE_FIX_CUTOFF = "2026-12-07";
+function planScheduleFix(students, lessons) {
+    const norm = (x) => String(x || "").trim().replace(/\s+/g, " ").toLocaleLowerCase("tr");
+    const wdOf = (iso) => (fromISODate(iso).getDay() + 6) % 7;
+    const removeIds = [], patches = {}, report = [];
+    students.forEach(st => {
+        if (!SCHEDULE_FIX_NAMES.includes(norm(st.name))) return;
+        if (isSetDay(st.weeklyDayIndex2)) return;
+        if ((st.scheduleHistory || []).some(h => h.until === SCHEDULE_FIX_CUTOFF)) return;
+        const base = Number(st.weeklyDayIndex);
+        const byWeek = {};
+        lessons.filter(l => l.studentId === st.id && !l.isTelafi && l.date < SCHEDULE_FIX_CUTOFF).forEach(l => { (byWeek[l.weekKey] = byWeek[l.weekKey] || []).push(l); });
+        const extras = []; const others = []; let skipped = 0;
+        Object.keys(byWeek).forEach(wk => {
+            const onBase = byWeek[wk].filter(l => wdOf(l.date) === base);
+            const off = byWeek[wk].filter(l => wdOf(l.date) !== base);
+            if (onBase.length && off.length) {
+                onBase.forEach(l => { if (l.status === "bekliyor") extras.push(l); else skipped++; });
+                off.forEach(l => others.push(l));
+            }
+        });
+        if (extras.length === 0) return;
+        others.sort((a, b) => a.date.localeCompare(b.date));
+        const lastOld = others[others.length - 1];
+        extras.forEach(l => removeIds.push(l.id));
+        patches[st.id] = { scheduleHistory: (st.scheduleHistory || []).concat([{ until: SCHEDULE_FIX_CUTOFF, weeklyDayIndex: wdOf(lastOld.date), weeklyDayIndex2: "", weeklyTime: lastOld.time || "", weeklyTime2: "" }]) };
+        report.push("• " + st.name + ": " + extras.length + " fazladan " + GUNLER[base] + " dersi silinecek; eski ders günü " + GUNLER[wdOf(lastOld.date)] + ", yeni ders günü " + GUNLER[base] + " (" + fmtDateTR(SCHEDULE_FIX_CUTOFF) + " itibarıyla)" + (skipped ? " — " + skipped + " işaretlenmiş ders korunacak" : ""));
+    });
+    return { removeIds, patches, report };
+}
+
 function lessonTimeOf(l, student, byIdMap) {
     if (l.time) return l.time;
     if (!student) return "";
@@ -1899,8 +1984,9 @@ function lessonTimeOf(l, student, byIdMap) {
         return o ? lessonTimeOf(o, student, byIdMap) : "";
     }
     const wd = (fromISODate(l.date).getDay() + 6) % 7;
-    if (student.weeklyDayIndex !== "" && student.weeklyDayIndex !== undefined && student.weeklyDayIndex !== null && Number(student.weeklyDayIndex) === wd) return student.weeklyTime || "";
-    if (student.weeklyDayIndex2 !== "" && student.weeklyDayIndex2 !== undefined && student.weeklyDayIndex2 !== null && Number(student.weeklyDayIndex2) === wd) return student.weeklyTime2 || "";
+    const sch = scheduleForWeek(student, l.weekKey || weekKeyOf(fromISODate(l.date)));
+    if (isSetDay(sch.d1) && Number(sch.d1) === wd) return sch.t1 || "";
+    if (isSetDay(sch.d2) && Number(sch.d2) === wd) return sch.t2 || "";
     return "";
 }
 function isSerdarUcar(teacherName) {
