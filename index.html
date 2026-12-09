@@ -133,6 +133,7 @@ function toISODate(d) { return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "
 function fromISODate(s) { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); }
 function addDays(iso, n) { const d = fromISODate(iso); d.setDate(d.getDate() + n); return toISODate(d); }
 function fmtTL(n) { return (Math.round(n || 0)).toLocaleString("tr-TR") + " ₺"; }
+function normName(x) { return String(x || "").trim().replace(/\s+/g, " ").toLocaleLowerCase("tr"); }
 function fmtTLd(n) { return (Math.round((n || 0) * 100) / 100).toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " ₺"; }
 function fmtDateTR(iso) { if (!iso) return "—"; const d = fromISODate(iso); return pad(d.getDate()) + "." + pad(d.getMonth() + 1) + "." + d.getFullYear(); }
 
@@ -1176,6 +1177,27 @@ function OgrencilerTab({ students, setStudents, teachers, payments, setPayments,
     const [form, setForm] = useState(blank());
     const [editing, setEditing] = useState(null);
 
+    // Kurstan ayrılmış aynı isimli öğrenci (yeniden kayıt): en son ayrılan ve henüz yeniden kayıt olmamış kayıt
+    function leftMatchFor(name) {
+        const key = normName(name);
+        if (!key) return null;
+        const cands = students.filter(x => x.status === "ayrildi" && !x.rejoinedAs && normName(x.name) === key)
+            .sort((a, b) => (b.leftDate || "").localeCompare(a.leftDate || ""));
+        if (!cands.length) return null;
+        const st = cands[0];
+        const credit = studentCredit(st.id);
+        return { st, credit, tl: Math.round(Math.abs(credit) * studentLessonPrice(st)) };
+    }
+    const rejoinInfo = (() => {
+        if (!showForm) return null;
+        if (editing) {
+            const o = students.find(x => x.id === editing);
+            if (o && o.status === "ayrildi" && form.status === "aktif") { const credit = studentCredit(o.id); return { st: o, credit, tl: Math.round(Math.abs(credit) * studentLessonPrice(o)) }; }
+            return null;
+        }
+        return leftMatchFor(form.name);
+    })();
+
     function openNew() { setForm(blank()); setEditing(null); setShowForm(true); }
     function openEdit(s) {
         setForm(Object.assign(Object.assign({}, blank()), s, {
@@ -1189,7 +1211,12 @@ function OgrencilerTab({ students, setStudents, teachers, payments, setPayments,
 
     function save() {
         if (!form.name.trim() || !form.teacherId) return;
-        const normalizedFirstLesson = form.firstLessonDate || form.registerDate;
+        let normalizedFirstLesson = form.firstLessonDate || form.registerDate;
+        if (editing) {
+            const o0 = students.find(s => s.id === editing);
+            // Ayrılmış öğrenci yeniden aktif ediliyorsa, ayrılık dönemine ders eklenmemesi için ilk ders tarihi en erken bugün olur
+            if (o0 && o0.status === "ayrildi" && form.status === "aktif" && o0.leftDate && normalizedFirstLesson <= o0.leftDate) normalizedFirstLesson = toISODate(new Date());
+        }
         if (editing) {
             const original = students.find(s => s.id === editing);
             // Ücret geçmişi: ilk kayıt ücretini sadece Kurs Sahibi değiştirebilir; "Yeni ücret" belirtilen tarihten itibaren geçerli olur, geçmişi etkilemez.
@@ -1208,6 +1235,10 @@ function OgrencilerTab({ students, setStudents, teachers, payments, setPayments,
                 leftDate: form.status === "ayrildi" ? (form.leftDate || toISODate(new Date())) : "",
             });
             delete normalized.newFee; delete normalized.newFeeDate;
+            if (original && original.status === "ayrildi" && normalized.status === "aktif") {
+                // Yeniden kayıt: eski borç/alacak aynı kayıtta kalır, ilk aidatta mahsup edilir
+                normalized.rejoinCarry = { from: toISODate(new Date()), lessons: studentCredit(original.id), prevLeftDate: original.leftDate || "", prevStudentId: original.id };
+            }
             // Ders günü / saati değişikliği: bir sonraki haftanın pazartesisinden itibaren geçerli; geçmiş ve bu hafta eski programda kalır
             {
                 const oD = original ? [original.weeklyDayIndex, original.weeklyDayIndex2].filter(isSetDay).map(Number).sort() : [];
@@ -1271,13 +1302,24 @@ function OgrencilerTab({ students, setStudents, teachers, payments, setPayments,
                 if (nextLessons !== lessons) setLessons(nextLessons);
             }
         } else {
+            const match = leftMatchFor(form.name);
+            const baseAdj = canAdjustCredit ? (Number(form.creditAdjustment) || 0) : 0;
             const newStudent = Object.assign(Object.assign({}, form), {
                 id: uid("ogr"),
                 fee: Number(form.fee),
                 firstLessonDate: normalizedFirstLesson,
-                creditAdjustment: canAdjustCredit ? (Number(form.creditAdjustment) || 0) : 0
+                creditAdjustment: baseAdj + (match ? match.credit : 0)
             });
-            setStudents([...students, newStudent]);
+            if (match) {
+                // Yeniden kayıt: ayrılan kaydın borcu/alacağı yeni kayda aktarılır, ilk aidatta mahsup edilir
+                const todayIso = toISODate(new Date());
+                newStudent.rejoinCarry = { from: form.registerDate || todayIso, lessons: match.credit, prevLeftDate: match.st.leftDate || "", prevStudentId: match.st.id };
+                setStudents(students.map(x => x.id === match.st.id
+                    ? Object.assign({}, x, { creditAdjustment: (Number(x.creditAdjustment) || 0) - match.credit, rejoinedAs: newStudent.id, rejoinedOn: todayIso })
+                    : x).concat([newStudent]));
+            } else {
+                setStudents([...students, newStudent]);
+            }
         }
         setShowForm(false);
     }
@@ -1305,6 +1347,12 @@ function OgrencilerTab({ students, setStudents, teachers, payments, setPayments,
         .filter(s => search.trim() === "" ? true : s.name.toLowerCase().includes(search.trim().toLowerCase()))
         .slice()
         .sort((a, b) => {
+            if (filter === "ayrildi") {
+                // Ayrılanlar: en son ayrılan en üstte
+                const lc = (b.leftDate || "").localeCompare(a.leftDate || "");
+                if (lc !== 0) return lc;
+                return a.name.localeCompare(b.name, "tr");
+            }
             const tA = teacherName(a.teacherId).toLocaleLowerCase("tr");
             const tB = teacherName(b.teacherId).toLocaleLowerCase("tr");
             const tComp = tA.localeCompare(tB, "tr");
@@ -1320,17 +1368,29 @@ function OgrencilerTab({ students, setStudents, teachers, payments, setPayments,
         filtered.length === 0 ? React.createElement(EmptyState, { text: "Kayıtlı öğrenci bulunamadı." }) : (React.createElement("div", { style: Object.assign(Object.assign({}, cardStyle), { overflowX: "auto" }) },
             React.createElement("table", { className: "w-full" },
                 React.createElement("thead", null,
-                    React.createElement("tr", null,
-                        React.createElement(Th, null, "Öğretmen"),
-                        React.createElement(Th, null, "Öğrenci"),
-                        React.createElement(Th, null, "Enstrüman"),
-                        React.createElement(Th, null, "Tür"),
-                        React.createElement(Th, null, "Ders Günü"),
-                        React.createElement(Th, null, "Aidat"),
-                        React.createElement(Th, null, "Ders Hakkı"),
-                        React.createElement(Th, null))),
+                    React.createElement("tr", null, ...(filter === "ayrildi"
+                        ? ["Öğrenci", "Öğretmen", "Ayrılma Tarihi", "Borç / Alacak", "Enstrüman", "Tür", "Aidat", ""]
+                        : ["Öğretmen", "Öğrenci", "Enstrüman", "Tür", "Ders Günü", "Aidat", "Ders Hakkı", ""]).map((h, i) => React.createElement(Th, { key: i }, h)))),
                 React.createElement("tbody", null, filtered.map(s => {
                     const credit = studentCredit(s.id);
+                    if (filter === "ayrildi") {
+                        const tl = Math.round(Math.abs(credit) * studentLessonPrice(s));
+                        return (React.createElement("tr", { key: s.id },
+                            React.createElement(Td, null,
+                                React.createElement("button", { style: { textDecoration: "underline dotted", background: "none", border: "none", cursor: "pointer", color: C.ink, fontSize: 14, fontWeight: 600 }, onClick: () => setDetail(s.id) }, s.name),
+                                s.rejoinedAs && React.createElement("div", { className: "text-xs", style: { color: C.inkSoft } }, "Yeniden kayıt oldu; borç/alacağı yeni kayda aktarıldı")),
+                            React.createElement(Td, { className: "font-semibold", style: { color: C.primary } }, teacherName(s.teacherId)),
+                            React.createElement(Td, { style: monoFont }, s.leftDate ? fmtDateTR(s.leftDate) : "—"),
+                            React.createElement(Td, null, credit < 0
+                                ? React.createElement(Pill, { tone: "danger" }, Math.abs(credit) + " ders borçlu (" + fmtTL(tl) + ")")
+                                : (credit > 0 ? React.createElement(Pill, { tone: "success" }, credit + " ders alacaklı (" + fmtTL(tl) + ")") : "Borcu / alacağı yok")),
+                            React.createElement(Td, null, s.instrument),
+                            React.createElement(Td, null, s.courseType === "bireysel" ? "Bireysel" : "Grup"),
+                            React.createElement(Td, { style: monoFont }, fmtTL(s.fee)),
+                            React.createElement(Td, { className: "text-right whitespace-nowrap" },
+                                React.createElement("button", { style: Object.assign(Object.assign({}, btnStyle("ghost")), { marginRight: 4 }), onClick: () => openEdit(s) }, "Düzenle"),
+                                React.createElement("button", { style: btnStyle("danger"), onClick: () => removeStudent(s.id) }, "Sil"))));
+                    }
                     return (React.createElement("tr", { key: s.id },
                         React.createElement(Td, { className: "font-semibold", style: { color: C.primary } }, teacherName(s.teacherId)),
                         React.createElement(Td, null,
@@ -1351,6 +1411,11 @@ function OgrencilerTab({ students, setStudents, teachers, payments, setPayments,
                             React.createElement("button", { style: btnStyle("danger"), onClick: () => removeStudent(s.id) }, "Sil"))));
                 }))))),
         showForm && (React.createElement(Modal, { title: editing ? "Öğrenci Kaydını Düzenle" : "Yeni Öğrenci Kaydı", wide: true, onClose: () => setShowForm(false) },
+            rejoinInfo && React.createElement("div", { className: "mb-3 text-sm", style: { background: C.dangerBg, color: C.danger, borderRadius: 10, padding: "10px 12px", fontWeight: 600 } },
+                (rejoinInfo.st.leftDate ? fmtDateTR(rejoinInfo.st.leftDate) + " tarihinde" : "Daha önce") + " kurstan ayrılmış, " +
+                (rejoinInfo.credit < 0 ? fmtTL(rejoinInfo.tl) + " borcu (" + Math.abs(rejoinInfo.credit) + " ders) bulunmaktadır. Aidat yatırıldığında eski borcu mahsup edilecektir."
+                    : (rejoinInfo.credit > 0 ? fmtTL(rejoinInfo.tl) + " alacağı (" + rejoinInfo.credit + " ders) bulunmaktadır. Aidat yatırıldığında eski alacağı mahsup edilecektir."
+                        : "borcu/alacağı bulunmamaktadır."))),
             React.createElement("div", { className: "grid md:grid-cols-2 gap-3" },
                 React.createElement("div", null,
                     React.createElement("label", { style: labelStyle }, "Öğrenci Adı Soyadı"),
@@ -1828,7 +1893,20 @@ function OdemelerTab({ students, payments, setPayments, studentCredit, staff, ro
     const aktif = students.filter(s => s.status === "aktif");
     const sahipler = (staff || []).filter(s => s.role === "sahip" && s.phone);
 
-    useEffect(() => { const st = aktif.find(s => s.id === studentId); if (st) setAmount(st.fee); }, [studentId]);
+    // Yeniden kayıt: ilk aidatta eski borç/alacak mahsup edilir (ayrılma öncesi bakiye)
+    function carryOf(st) {
+        const c = st && st.rejoinCarry;
+        if (!c || !c.lessons) return null;
+        const applied = payments.some(p => p.studentId === st.id && (p.date || "") >= (c.from || ""));
+        return applied ? null : c;
+    }
+    useEffect(() => {
+        const st = aktif.find(s => s.id === studentId);
+        if (!st) return;
+        const c = carryOf(st);
+        if (c && c.lessons > 0) setAmount(Math.max(0, Math.round((Number(st.fee) - c.lessons * studentLessonPriceAt(st, date)) * 100) / 100));
+        else setAmount(st.fee);
+    }, [studentId]);
 
     function addPayment() {
         if (!studentId || !amount) return;
@@ -1891,6 +1969,16 @@ function OdemelerTab({ students, payments, setPayments, studentCredit, staff, ro
                     React.createElement("input", { style: inputStyle, type: "date", value: date, onChange: e => setDate(e.target.value) })),
                 React.createElement("button", { style: btnStyle("primary"), onClick: addPayment }, "Ödemeyi Kaydet")),
             studentId && React.createElement("p", { className: "text-xs mt-2", style: { color: C.inkSoft } }, "Mevcut ders hakkı: " + studentCredit(studentId)),
+            studentId && (() => {
+                const st = students.find(x => x.id === studentId);
+                const c = carryOf(st);
+                if (!c) return null;
+                const price = studentLessonPriceAt(st, date);
+                const tl = Math.round(Math.abs(c.lessons) * price);
+                return React.createElement("p", { className: "text-xs mt-1", style: { color: C.danger, fontWeight: 600 } }, c.lessons > 0
+                    ? "Yeniden kayıt: eski alacak " + c.lessons + " ders (" + fmtTL(tl) + ") bu aidattan mahsup edildi; ödenecek tutar " + fmtTL(Math.max(0, Number(st.fee) - c.lessons * price)) + "."
+                    : "Yeniden kayıt: eski borç " + Math.abs(c.lessons) + " ders (" + fmtTL(tl) + ") bu ödemeden mahsup edilir; ödemeyle önce eski borç kapanır.");
+            })(),
             studentId && Number(amount) > 0 && (() => {
                 const st = students.find(x => x.id === studentId);
                 if (!st) return null;
