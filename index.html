@@ -379,7 +379,7 @@ function studentLessonPrice(st) { return studentLessonPriceAt(st, undefined); }
 function computePurchases(st, payments, extra) {
     const pays = (payments || []).filter(p => p.studentId === st.id).concat(extra || [])
         .map((p, i) => ({ p, i })).sort((a, b) => (a.p.date || "").localeCompare(b.p.date || "") || ((a.p.paidAt || 0) - (b.p.paidAt || 0)) || (a.i - b.i)).map(x => x.p);
-    let pool = 0, credits = 0;
+    let pool = Math.round((Number(st.carryMoney) || 0) * 100) / 100, credits = 0;
     const steps = [];
     pays.forEach(p => {
         pool = Math.round((pool + (Number(p.amount) || 0)) * 100) / 100;
@@ -398,6 +398,11 @@ function studentPaymentsTotal(studentId, payments) {
 function studentPaidCredits(st, payments) {
     if (!st) return 0;
     return computePurchases(st, payments).credits;
+}
+// TL bakiye: net ders hakkı x ders başı ücret + ders başı ücrete tam bölünmeyen kalan ödeme (negatif = borç, pozitif = alacak)
+function studentBalanceTL(st, payments, credit) {
+    const leftover = computePurchases(st, payments).leftover;
+    return { balance: Math.round(((Number(credit) || 0) * studentLessonPrice(st) + leftover) * 100) / 100, leftover };
 }
 function legacyPaidCredits(studentId, payments) {
     return (payments || []).filter(p => p.studentId === studentId)
@@ -1184,15 +1189,18 @@ function OgrencilerTab({ students, setStudents, teachers, payments, setPayments,
         const cands = students.filter(x => x.status === "ayrildi" && !x.rejoinedAs && normName(x.name) === key)
             .sort((a, b) => (b.leftDate || "").localeCompare(a.leftDate || ""));
         if (!cands.length) return null;
-        const st = cands[0];
+        return rejoinOf(cands[0]);
+    }
+    function rejoinOf(st) {
         const credit = studentCredit(st.id);
-        return { st, credit, tl: Math.round(Math.abs(credit) * studentLessonPrice(st)) };
+        const b = studentBalanceTL(st, payments, credit);
+        return { st, credit, balance: b.balance, leftover: b.leftover, tl: Math.round(Math.abs(b.balance)) };
     }
     const rejoinInfo = (() => {
         if (!showForm) return null;
         if (editing) {
             const o = students.find(x => x.id === editing);
-            if (o && o.status === "ayrildi" && form.status === "aktif") { const credit = studentCredit(o.id); return { st: o, credit, tl: Math.round(Math.abs(credit) * studentLessonPrice(o)) }; }
+            if (o && o.status === "ayrildi" && form.status === "aktif") return rejoinOf(o);
             return null;
         }
         return leftMatchFor(form.name);
@@ -1314,8 +1322,9 @@ function OgrencilerTab({ students, setStudents, teachers, payments, setPayments,
                 // Yeniden kayıt: ayrılan kaydın borcu/alacağı yeni kayda aktarılır, ilk aidatta mahsup edilir
                 const todayIso = toISODate(new Date());
                 newStudent.rejoinCarry = { from: form.registerDate || todayIso, lessons: match.credit, prevLeftDate: match.st.leftDate || "", prevStudentId: match.st.id };
+                if (match.leftover >= 0.5) newStudent.carryMoney = match.leftover;   // ders ücretine tam bölünmeyen kalan ödeme yeni kayda devreder
                 setStudents(students.map(x => x.id === match.st.id
-                    ? Object.assign({}, x, { creditAdjustment: (Number(x.creditAdjustment) || 0) - match.credit, rejoinedAs: newStudent.id, rejoinedOn: todayIso })
+                    ? Object.assign({}, x, { creditAdjustment: (Number(x.creditAdjustment) || 0) - match.credit, carryMoney: 0, rejoinedAs: newStudent.id, rejoinedOn: todayIso })
                     : x).concat([newStudent]));
             } else {
                 setStudents([...students, newStudent]);
@@ -1374,16 +1383,20 @@ function OgrencilerTab({ students, setStudents, teachers, payments, setPayments,
                 React.createElement("tbody", null, filtered.map(s => {
                     const credit = studentCredit(s.id);
                     if (filter === "ayrildi") {
-                        const tl = Math.round(Math.abs(credit) * studentLessonPrice(s));
+                        const bal = studentBalanceTL(s, payments, credit);
+                        const absB = Math.abs(bal.balance);
+                        const lessonsTxt = (bal.leftover < 0.5 && credit !== 0) ? Math.abs(credit) + " ders " : "";
+                        const subTxt = bal.leftover >= 0.5 ? React.createElement("div", { className: "text-xs", style: { color: C.inkSoft } }, "Kalan ödeme: " + fmtTLd(bal.leftover) + (bal.balance < -0.5 ? " (borçtan düşüldü)" : "")) : null;
+                        const balCell = s.rejoinedAs ? "Yeni kayda aktarıldı"
+                            : (bal.balance < -0.5 ? React.createElement("div", null, React.createElement(Pill, { tone: "danger" }, lessonsTxt + "borçlu (" + fmtTL(absB) + ")"), subTxt)
+                                : (bal.balance > 0.5 ? React.createElement("div", null, React.createElement(Pill, { tone: "success" }, lessonsTxt + "alacaklı (" + fmtTL(absB) + ")"), subTxt) : "Borcu / alacağı yok"));
                         return (React.createElement("tr", { key: s.id },
                             React.createElement(Td, null,
                                 React.createElement("button", { style: { textDecoration: "underline dotted", background: "none", border: "none", cursor: "pointer", color: C.ink, fontSize: 14, fontWeight: 600 }, onClick: () => setDetail(s.id) }, s.name),
                                 s.rejoinedAs && React.createElement("div", { className: "text-xs", style: { color: C.inkSoft } }, "Yeniden kayıt oldu; borç/alacağı yeni kayda aktarıldı")),
                             React.createElement(Td, { className: "font-semibold", style: { color: C.primary } }, teacherName(s.teacherId)),
                             React.createElement(Td, { style: monoFont }, s.leftDate ? fmtDateTR(s.leftDate) : "—"),
-                            React.createElement(Td, null, credit < 0
-                                ? React.createElement(Pill, { tone: "danger" }, Math.abs(credit) + " ders borçlu (" + fmtTL(tl) + ")")
-                                : (credit > 0 ? React.createElement(Pill, { tone: "success" }, credit + " ders alacaklı (" + fmtTL(tl) + ")") : "Borcu / alacağı yok")),
+                            React.createElement(Td, null, balCell),
                             React.createElement(Td, null, s.instrument),
                             React.createElement(Td, null, s.courseType === "bireysel" ? "Bireysel" : "Grup"),
                             React.createElement(Td, { style: monoFont }, fmtTL(s.fee)),
@@ -1413,8 +1426,8 @@ function OgrencilerTab({ students, setStudents, teachers, payments, setPayments,
         showForm && (React.createElement(Modal, { title: editing ? "Öğrenci Kaydını Düzenle" : "Yeni Öğrenci Kaydı", wide: true, onClose: () => setShowForm(false) },
             rejoinInfo && React.createElement("div", { className: "mb-3 text-sm", style: { background: C.dangerBg, color: C.danger, borderRadius: 10, padding: "10px 12px", fontWeight: 600 } },
                 (rejoinInfo.st.leftDate ? fmtDateTR(rejoinInfo.st.leftDate) + " tarihinde" : "Daha önce") + " kurstan ayrılmış, " +
-                (rejoinInfo.credit < 0 ? fmtTL(rejoinInfo.tl) + " borcu (" + Math.abs(rejoinInfo.credit) + " ders) bulunmaktadır. Aidat yatırıldığında eski borcu mahsup edilecektir."
-                    : (rejoinInfo.credit > 0 ? fmtTL(rejoinInfo.tl) + " alacağı (" + rejoinInfo.credit + " ders) bulunmaktadır. Aidat yatırıldığında eski alacağı mahsup edilecektir."
+                (rejoinInfo.balance < -0.5 ? fmtTL(rejoinInfo.tl) + " borcu" + (rejoinInfo.leftover < 0.5 && rejoinInfo.credit !== 0 ? " (" + Math.abs(rejoinInfo.credit) + " ders)" : "") + " bulunmaktadır. Aidat yatırıldığında eski borcu mahsup edilecektir."
+                    : (rejoinInfo.balance > 0.5 ? fmtTL(rejoinInfo.tl) + " alacağı" + (rejoinInfo.leftover < 0.5 && rejoinInfo.credit !== 0 ? " (" + rejoinInfo.credit + " ders)" : "") + " bulunmaktadır. Aidat yatırıldığında eski alacağı mahsup edilecektir."
                         : "borcu/alacağı bulunmamaktadır."))),
             React.createElement("div", { className: "grid md:grid-cols-2 gap-3" },
                 React.createElement("div", null,
@@ -1891,21 +1904,32 @@ function OdemelerTab({ students, payments, setPayments, studentCredit, staff, ro
     const [date, setDate] = useState(toISODate(new Date()));
     const [justAdded, setJustAdded] = useState(null);
     const aktif = students.filter(s => s.status === "aktif");
+    // Ayrılmış öğrenciler de ödeme yapabilir (borcu mahsup edilir, kalan tutar ayrılan satırında görünür)
+    const ayrilanlar = students.filter(s => s.status === "ayrildi").slice().sort((a, b) => (b.leftDate || "").localeCompare(a.leftDate || ""));
+    const secilebilir = aktif.concat(ayrilanlar);
     const sahipler = (staff || []).filter(s => s.role === "sahip" && s.phone);
 
     // Yeniden kayıt: ilk aidatta eski borç/alacak mahsup edilir (ayrılma öncesi bakiye)
     function carryOf(st) {
         const c = st && st.rejoinCarry;
-        if (!c || !c.lessons) return null;
+        if (!c) return null;
         const applied = payments.some(p => p.studentId === st.id && (p.date || "") >= (c.from || ""));
         return applied ? null : c;
     }
     useEffect(() => {
-        const st = aktif.find(s => s.id === studentId);
+        const st = secilebilir.find(s => s.id === studentId);
         if (!st) return;
+        if (st.status === "ayrildi") {
+            // Ayrılmış öğrenci: borcu varsa varsayılan tutar borç kadardır
+            const b = studentBalanceTL(st, payments, studentCredit(st.id)).balance;
+            setAmount(b < -0.5 ? Math.ceil(Math.abs(b)) : st.fee);
+            return;
+        }
         const c = carryOf(st);
-        if (c && c.lessons > 0) setAmount(Math.max(0, Math.round((Number(st.fee) - c.lessons * studentLessonPriceAt(st, date)) * 100) / 100));
-        else setAmount(st.fee);
+        if (c) {
+            const totalTL = Number(c.lessons || 0) * studentLessonPriceAt(st, date) + computePurchases(st, payments).leftover;
+            setAmount(totalTL > 0.5 ? Math.max(0, Math.round((Number(st.fee) - totalTL) * 100) / 100) : st.fee);
+        } else setAmount(st.fee);
     }, [studentId]);
 
     function addPayment() {
@@ -1954,7 +1978,7 @@ function OdemelerTab({ students, payments, setPayments, studentCredit, staff, ro
                     React.createElement("label", { style: labelStyle }, "Öğrenci"),
                     React.createElement("select", { style: inputStyle, value: studentId, onChange: e => setStudentId(e.target.value) },
                         React.createElement("option", { value: "" }, "Seçin…"),
-                        aktif.map(s => React.createElement("option", { key: s.id, value: s.id }, s.name)))),
+                        secilebilir.map(s => React.createElement("option", { key: s.id, value: s.id }, s.name + (s.status === "ayrildi" ? " (Ayrıldı)" : ""))))),
                 React.createElement("div", null,
                     React.createElement("label", { style: labelStyle }, "Tutar (₺)"),
                     React.createElement("input", { style: inputStyle, type: "number", value: amount, onChange: e => setAmount(e.target.value) })),
@@ -1972,16 +1996,28 @@ function OdemelerTab({ students, payments, setPayments, studentCredit, staff, ro
             studentId && (() => {
                 const st = students.find(x => x.id === studentId);
                 const c = carryOf(st);
-                if (!c) return null;
+                if (!c || st.status === "ayrildi") return null;
                 const price = studentLessonPriceAt(st, date);
-                const tl = Math.round(Math.abs(c.lessons) * price);
-                return React.createElement("p", { className: "text-xs mt-1", style: { color: C.danger, fontWeight: 600 } }, c.lessons > 0
-                    ? "Yeniden kayıt: eski alacak " + c.lessons + " ders (" + fmtTL(tl) + ") bu aidattan mahsup edildi; ödenecek tutar " + fmtTL(Math.max(0, Number(st.fee) - c.lessons * price)) + "."
-                    : "Yeniden kayıt: eski borç " + Math.abs(c.lessons) + " ders (" + fmtTL(tl) + ") bu ödemeden mahsup edilir; ödemeyle önce eski borç kapanır.");
+                const totalTL = Number(c.lessons || 0) * price + computePurchases(st, payments).leftover;
+                if (Math.abs(totalTL) < 0.5) return null;
+                return React.createElement("p", { className: "text-xs mt-1", style: { color: C.danger, fontWeight: 600 } }, totalTL > 0
+                    ? "Yeniden kayıt: eski alacak " + fmtTL(totalTL) + " bu aidattan mahsup edildi; ödenecek tutar " + fmtTL(Math.max(0, Number(st.fee) - totalTL)) + "."
+                    : "Yeniden kayıt: eski borç " + fmtTL(Math.abs(totalTL)) + " bu ödemeden mahsup edilir; ödemeyle önce eski borç kapanır.");
             })(),
             studentId && Number(amount) > 0 && (() => {
                 const st = students.find(x => x.id === studentId);
                 if (!st) return null;
+                if (st.status === "ayrildi") {
+                    const cpB0 = computePurchases(st, payments);
+                    const cpA0 = computePurchases(st, payments, [{ studentId, amount: Number(amount), date, paidAt: 9e15 }]);
+                    const cr = studentCredit(studentId);
+                    const pr = studentLessonPrice(st);
+                    const bB = cr * pr + cpB0.leftover;
+                    const bA = (cr + (cpA0.credits - cpB0.credits)) * pr + cpA0.leftover;
+                    const fmtB = (v) => Math.abs(v) < 0.5 ? "borcu/alacağı kalmaz" : (v < 0 ? fmtTL(Math.abs(v)) + " borç kalır" : fmtTL(v) + " alacak kalır");
+                    return React.createElement("p", { className: "text-xs mt-1", style: { color: bA < -0.5 ? C.danger : C.success, fontWeight: 600 } },
+                        "Ayrılmış öğrenci. Mevcut bakiye: " + (Math.abs(bB) < 0.5 ? "borcu/alacağı yok" : (bB < 0 ? fmtTL(Math.abs(bB)) + " borçlu" : fmtTL(bB) + " alacaklı")) + ". Bu ödeme mahsup edildikten sonra " + fmtB(bA) + ".");
+                }
                 const cpBefore = computePurchases(st, payments);
                 const cpAfter = computePurchases(st, payments, [{ studentId, amount: Number(amount), date, paidAt: 9e15 }]);
                 const gained = cpAfter.credits - cpBefore.credits;
