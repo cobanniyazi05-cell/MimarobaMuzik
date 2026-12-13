@@ -29,6 +29,15 @@
   .lesson-table tbody tr.lday-6 td{background:#F5EEFF;}
   .lesson-table tbody td:first-child{border-left:2px solid #4A3F5E !important;border-radius:10px 0 0 10px;}
 
+  /* Bilgisayar: ders takvimi tablosu ekrana sığsın, uzun içerikler alt satıra insin */
+  @media (min-width: 761px){
+    .lesson-table tbody td{padding:8px 8px !important;}
+    .lesson-table td.lesson-date{width:1%;}
+    .lesson-table td.lesson-status{min-width:150px;max-width:230px;white-space:normal;}
+    .lesson-table td.lesson-actions{width:330px;}
+    .lesson-table td.lesson-actions > div{max-width:330px;margin-left:auto;}
+  }
+
   /* Telefon: ders takvimi tablosu kartlara dönüşür, yana kaydırma gerekmez */
   @media (max-width: 760px){
     .lesson-table, .lesson-table tbody{display:block;width:100%;padding:0;}
@@ -63,7 +72,7 @@
   .grid-cols-2{grid-template-columns:repeat(2,minmax(0,1fr));}
   .gap-1{gap:4px;} .gap-2{gap:8px;} .gap-3{gap:12px;} .gap-4{gap:16px;}
   .space-y-1>*+*{margin-top:4px;} .space-y-2>*+*{margin-top:8px;} .space-y-3>*+*{margin-top:12px;} .space-y-4>*+*{margin-top:16px;}
-  .max-w-6xl{max-width:72rem;} .mx-auto{margin-left:auto;margin-right:auto;}
+  .max-w-6xl{max-width:72rem;} .max-w-wide{max-width:96rem;} .mx-auto{margin-left:auto;margin-right:auto;}
   .min-h-screen{min-height:100vh;} .w-full{width:100%;}
   .p-3{padding:12px;} .p-6{padding:24px;}
   .px-3{padding-left:12px;padding-right:12px;} .px-4{padding-left:16px;padding-right:16px;}
@@ -334,7 +343,8 @@ function Pill({ children, tone = "neutral" }) {
         info: { background: "#DCEBFA", color: "#1F5C99" },
         warning: { background: "#FDE68A", color: "#8a5a00" },
     };
-    return React.createElement("span", { className: "inline-block", style: Object.assign({ borderRadius: 999, padding: "3px 10px", fontSize: 12, fontWeight: 600 }, tones[tone]) }, children);
+    const longTxt = typeof children === "string" && children.length > 24;
+    return React.createElement("span", { className: "inline-block", style: Object.assign({ borderRadius: longTxt ? 10 : 999, padding: "3px 10px", fontSize: 12, fontWeight: 600, lineHeight: longTxt ? 1.35 : "normal", maxWidth: "100%" }, tones[tone]) }, children);
 }
 
 function Modal({ title, onClose, children, wide }) {
@@ -868,7 +878,7 @@ function App() {
                     setShowChangeAdminPasscode(false);
                 }, onClose: () => setShowChangeAdminPasscode(false) })),
             React.createElement("div", { className: "max-w-6xl mx-auto px-4 flex gap-1 overflow-x-auto pb-2" }, tabs.map(x => (React.createElement("button", { key: x.k, onClick: () => setTab(x.k), className: "text-sm whitespace-nowrap px-3 py-1.5", style: { borderRadius: "8px 8px 0 0", background: tab === x.k ? C.bg : "transparent", color: tab === x.k ? C.primary : "rgba(255,255,255,0.85)", fontWeight: tab === x.k ? 700 : 500, border: "none", cursor: "pointer" } }, x.t))))),
-        React.createElement("main", { className: "max-w-6xl mx-auto px-4 py-6" },
+        React.createElement("main", { className: ((tab === "dersler" || tab === "ogretmen-dersler") ? "max-w-wide" : "max-w-6xl") + " mx-auto px-4 py-6" },
             tab === "panel" && React.createElement(PanelTab, { staff, students, lessons, payments, expenses, studentCredit, setStudents, role, ensureWeekLessons, isMemur: !!auth.memur }),
             tab === "personel" && React.createElement(PersonelTab, { staff, setStaff, students, setStudents, lessons, setLessons, studentCredit }),
             tab === "ogrenciler" && React.createElement(OgrencilerTab, { students, setStudents, teachers, payments, setPayments, studentCredit, lessons, setLessons, role }),
@@ -1658,7 +1668,7 @@ function DersTakvimiTab({ lessons, setLessons, students, ensureWeekLessons, teac
         const inTime = reminderInTime(l, lessonTimeOf(l, studentById(l.studentId), byId));
         const tone = rem.role === "ogretmen" ? "primary" : (rem.role === "mudur" ? "success" : (rem.role === "memur" ? "info" : "accent"));
         return React.createElement("div", { className: "mt-1 flex flex-col gap-1 items-start" },
-            React.createElement(Pill, { tone }, "✔ Hatırlatıldı — " + (ROL_ETIKET[rem.role] || "") + ((rem.role === "ogretmen" || rem.role === "memur") && rem.by ? ": " + rem.by : "")),
+            React.createElement(Pill, { tone }, "✔ Hatırlatıldı: " + (ROL_ETIKET[rem.role] || "") + ((rem.role === "ogretmen" || rem.role === "memur") && rem.by ? " " + rem.by : "")),
             React.createElement("span", { className: "text-xs", style: { color: C.inkSoft } }, stamp + (inTime ? " · 12 saat öncesinden ✓" : " · 12 saatten az kala (hakedişte geçersiz)")));
     }
 
@@ -1676,6 +1686,7 @@ function DersTakvimiTab({ lessons, setLessons, students, ensureWeekLessons, teac
     }
     function telafiQuota(orig) { return statusQuota(orig, "mazeretli"); }
     function telafiQuotaBlocks(orig) {
+        if (isOwner) return false;   // Kurs Sahibi için telafi sınırı yok
         const q = telafiQuota(orig);
         if (q && q.used >= q.limit) {
             alert("Telafi hakkı doldu.\n\nBu öğrencinin satın aldığı " + q.size + " derslik ödeme döneminde en fazla " + q.limit + " derse telafi tanımlanabilir ve bu dönemde " + q.used + " telafi zaten tanımlanmış. Bu ders için telafi tanımlanamaz.\n\nÖğrenci gelmeyecekse ders 'Mazeretsiz' (ders hakkı yanar) olarak işaretlenmelidir.");
@@ -1684,6 +1695,7 @@ function DersTakvimiTab({ lessons, setLessons, students, ensureWeekLessons, teac
         return false;
     }
     function pasQuotaBlocks(orig) {
+        if (isOwner) return false;   // Kurs Sahibi için pas sınırı yok
         const q = statusQuota(orig, "pas");
         if (q && q.used >= q.limit) {
             alert("Pas hakkı doldu.\n\nBu öğrencinin satın aldığı " + q.size + " derslik ödeme döneminde en fazla " + q.limit + " derse pas işaretlenebilir ve bu dönemde " + q.used + " pas zaten işaretlenmiş. Bu ders pas işaretlenemez.");
@@ -1696,7 +1708,7 @@ function DersTakvimiTab({ lessons, setLessons, students, ensureWeekLessons, teac
         if (status === "pas" && !canMarkPas) { setShowPasWarning(true); return; }
         if (status === "pas") {
             const po = lessons.find(l => l.id === lessonId);
-            if (po && po.isTelafi) { alert("Telafi dersine gelmeyen öğrenci için pas işaretlenemez.\n\nÖğrenci telafi dersine gelmediyse 'Mazeretsiz' işaretleyin."); return; }
+            if (po && po.isTelafi && !isOwner) { alert("Telafi dersine gelmeyen öğrenci için pas işaretlenemez.\n\nÖğrenci telafi dersine gelmediyse 'Mazeretsiz' işaretleyin."); return; }
             if (po && isPaidLocked(po)) { alert(LOCK_MSG); return; }
             if (po && pasQuotaBlocks(po)) return;
         }
@@ -1819,16 +1831,20 @@ function DersTakvimiTab({ lessons, setLessons, students, ensureWeekLessons, teac
                             st.phone ? React.createElement("a", { href: "tel:" + st.phone, style: Object.assign(Object.assign({}, monoFont), { color: C.primary, textDecoration: "none" }) }, st.phone) : "—"),
                         React.createElement(Td, { label: "Öğretmen" }, tc ? tc.name : "—"),
                         React.createElement(Td, { label: "Tür" }, st.courseType === "bireysel" ? "Bireysel" : "Grup"),
-                        React.createElement(Td, { label: "Durum" },
+                        React.createElement(Td, { label: "Durum", className: "lesson-status" },
                             isNextWeekTelafi 
                                 ? React.createElement(Pill, { tone: "warning" }, "Haftaya") 
                                 : React.createElement(Pill, { tone: statusMeta[last.status].tone }, telafiPasOther ? "Telafi pas" : statusMeta[last.status].label),
                             reminderNode(last)),
-                        React.createElement(Td, { className: "text-right lesson-actions" }, (isNextWeekTelafi && isPaidLocked(anchorLesson)) ? React.createElement("span", { title: "Bu dersin yoklaması, telafi tarihi olan " + fmtDateTR(last.date) + " günü işaretlenecek." }, React.createElement(Pill, { tone: "warning" }, "Telafi gününde işaretlenecek")) : isPaidLocked(last) ? React.createElement("span", { title: LOCK_MSG }, React.createElement(Pill, { tone: "neutral" }, "🔒 Hakediş ödendi")) : last.status === "bekliyor" ? (React.createElement("div", { className: "flex gap-1 justify-end flex-wrap" },
+                        React.createElement(Td, { className: "text-right lesson-actions" }, isNextWeekTelafi ? React.createElement("div", { className: "flex flex-col gap-1 items-end" },
+                            React.createElement("div", { className: "flex gap-1 justify-end flex-wrap", title: "Bu dersin yoklaması, telafi tarihi olan " + fmtDateTR(last.date) + " günü işaretlenecek." },
+                                ["Yapıldı", "Mazeretli", "Mazeretsiz", "Pas"].map(lb => React.createElement("button", { key: lb, disabled: true, style: Object.assign({}, btnStyle("ghost"), { opacity: 0.4, cursor: "not-allowed" }) }, lb))),
+                            React.createElement(Pill, { tone: "warning" }, "Telafi " + fmtDateTR(last.date) + " tarihinde; yoklama o hafta işaretlenecek"),
+                            (parent && !isPaidLocked(parent)) ? React.createElement("button", { style: btnStyle("ghost"), onClick: () => undoStatus(parent) }, "Mazereti İptal Et") : null) : isPaidLocked(last) ? React.createElement("span", { title: LOCK_MSG }, React.createElement(Pill, { tone: "neutral" }, "🔒 Hakediş ödendi")) : last.status === "bekliyor" ? (React.createElement("div", { className: "flex gap-1 justify-end flex-wrap" },
                             React.createElement("button", { style: btnStyle("primary"), onClick: () => setStatus(last.id, "yapildi") }, "Yapıldı"),
                             React.createElement("button", { style: btnStyle("accent"), onClick: () => setStatus(last.id, "mazeretli") }, "Mazeretli"),
                             React.createElement("button", { style: btnStyle("danger"), onClick: () => setStatus(last.id, "mazeretsiz") }, "Mazeretsiz"),
-                            !last.isTelafi && React.createElement("button", { style: btnStyle("warning"), onClick: () => setStatus(last.id, "pas") }, "Pas"),
+                            (!last.isTelafi || isOwner) && React.createElement("button", { style: btnStyle("warning"), onClick: () => setStatus(last.id, "pas") }, "Pas"),
                             parent && !isPaidLocked(parent) && React.createElement("button", { style: btnStyle("ghost"), onClick: () => undoStatus(parent) }, "Mazereti İptal Et"),
                             canMarkPas && React.createElement("button", { style: btnStyle("ghost"), onClick: () => removeLesson(last) }, "Sil"),
                             React.createElement(WaButton, { phone: st.phone, label: "Hatırlat", message: dersHatirlatMsg(st, last, lessonTimeOf(last, st, byId)) }),
@@ -1837,7 +1853,7 @@ function DersTakvimiTab({ lessons, setLessons, students, ensureWeekLessons, teac
 
         telafiFor && (React.createElement(Modal, { title: "Telafi Dersi Planla", onClose: () => { setTelafiFor(null); setTelafiOrigDate(null); } },
             React.createElement("p", { className: "text-sm mb-3", style: { color: C.inkSoft } }, (isOwner ? "Kurs Sahibi olarak 6 gün sınırı olmadan, mazeret tarihinden sonraki (" + (telafiMinDate ? fmtDateTR(telafiMinDate) : "") + " ve sonrası) istediğiniz bir günü seçebilirsiniz." : "Telafi dersi için sonraki 6 gün içinden (" + (telafiMinDate ? fmtDateTR(telafiMinDate) : "") + " – " + (telafiMaxDate ? fmtDateTR(telafiMaxDate) : "") + ") bir gün seçin.")),
-            (function () { const o = lessons.find(l => l.id === telafiFor); const q = o ? telafiQuota(o) : null; return q ? React.createElement("p", { className: "text-xs mb-3", style: { color: C.inkSoft } }, "Telafi hakkı: bu ders paketinde " + (q.used + 1) + ". telafi (pakette en fazla " + q.limit + " telafi tanımlanabilir).") : null; })(),
+            (function () { const o = lessons.find(l => l.id === telafiFor); const q = (o && !isOwner) ? telafiQuota(o) : null; return q ? React.createElement("p", { className: "text-xs mb-3", style: { color: C.inkSoft } }, "Telafi hakkı: bu ders paketinde " + (q.used + 1) + ". telafi (pakette en fazla " + q.limit + " telafi tanımlanabilir).") : null; })(),
             React.createElement("label", { style: labelStyle }, "Telafi Tarihi"),
             React.createElement("input", { style: inputStyle, type: "date", value: telafiDate, min: telafiMinDate, max: telafiMaxDate, onChange: e => setTelafiDate(e.target.value) }),
             React.createElement("div", { className: "flex justify-end gap-2 pt-4" },
