@@ -2078,6 +2078,7 @@ function OdemelerTab({ students, payments, setPayments, studentCredit, staff, ro
 
 /* ---------------- Haftalık Hakedişler Tab ---------------- */
 const RUSEN_AYAZ_MUAFIYET = 6;
+const RUSEN_AYAZ_MUAFIYET_BITIS = "2026-12-14";   // Bu tarihten (dahil) itibaren Ruşen Ayaz her dersin ücretini tam alır; haftalık 6 ücretsiz ders kuralı sona erer
 function isRusenAyaz(teacherName) {
     return !!teacherName && teacherName.trim().toLocaleLowerCase("tr") === "ruşen ayaz";
 }
@@ -2166,7 +2167,7 @@ function computeTeacherWeek(lessons, students, teacherId, weekKey, teacherName) 
         if (l.status === "yapildi") {
             let dersUcreti = st && st.courseType === "grup" ? OGRETMEN_GRUP_OGRENCI : OGRETMEN_BIREYSEL_SAAT;
             if (serdar && !(st && st.courseType === "grup") && l.date >= YENI_UCRET_BASLANGIC) dersUcreti = SERDAR_UCAR_BIREYSEL_SAAT;
-            if (special) {
+            if (special && l.date < RUSEN_AYAZ_MUAFIYET_BITIS) {
                 yapilanSayisi++;
                 if (yapilanSayisi > RUSEN_AYAZ_MUAFIYET) pay = dersUcreti;
             } else {
