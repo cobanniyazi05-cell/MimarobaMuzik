@@ -639,7 +639,7 @@ function BackupModal({ data, setters, canRestore, onClose }) {
     const fileRef = useRef(null);
     const KEYS = [
         ["staff", "Personel"], ["students", "Öğrenci"], ["lessons", "Ders"],
-        ["payments", "Ödeme"], ["expenses", "Gider/Gelir"], ["payouts", "Hakediş"], ["kasaAdj", "Kasa düzeltme"]
+        ["payments", "Ödeme"], ["expenses", "Gider/Gelir"], ["payouts", "Hakediş"], ["kasaAdj", "Kasa düzeltme"], ["availability", "Uygunluk takvimi"]
     ];
     function buildBackup() {
         const out = { app: "MimarobaMuzik", version: 1, createdAt: new Date().toISOString(), data: {} };
@@ -701,13 +701,14 @@ function App() {
     const [expenses, setExpenses, expensesLoaded] = useFirestoreList("expenses-list");
     const [payouts, setPayouts, payoutsLoaded] = useFirestoreList("payouts-list");
     const [kasaAdj, setKasaAdj] = useFirestoreList("kasa-duzeltme-list");
+    const [availability, setAvailability, availabilityLoaded] = useFirestoreList("availability-list");
     const [kurucuPasscodeStored, setKurucuPasscodeStored, kurucuPasscodeLoaded] = useFirestoreDoc("kurucu-passcode", null);
     const [mudurPasscodeStored, setMudurPasscodeStored, mudurPasscodeLoaded] = useFirestoreDoc("mudur-passcode", null);
     const [memurPasscodeStored, setMemurPasscodeStored, memurPasscodeLoaded] = useFirestoreDoc("memur-passcode", null);
     const effectiveKurucuPasscode = kurucuPasscodeStored || ADMIN_PASSCODE;
     const effectiveMudurPasscode = mudurPasscodeStored || MUDUR_PASSCODE;
     const effectiveMemurPasscode = memurPasscodeStored || MEMUR_PASSCODE;
-    const allLoaded = staffLoaded && studentsLoaded && lessonsLoaded && paymentsLoaded && expensesLoaded && payoutsLoaded && kurucuPasscodeLoaded && mudurPasscodeLoaded && memurPasscodeLoaded;
+    const allLoaded = staffLoaded && studentsLoaded && lessonsLoaded && paymentsLoaded && expensesLoaded && payoutsLoaded && availabilityLoaded && kurucuPasscodeLoaded && mudurPasscodeLoaded && memurPasscodeLoaded;
     const AUTH_KEY = "mimaroba-auth-v1";
     const [auth, setAuth] = useState(() => {
         try { return JSON.parse(localStorage.getItem(AUTH_KEY) || "null"); }
@@ -745,9 +746,9 @@ function App() {
         : (auth.memur ? { role: "memur", name: MEMUR_ADI } : { role: auth.role, name: auth.role === "kurucu" ? "Kurucu" : "Müdür" })) : null;
     useEffect(() => {
         if (!auth) return;
-        const validTabs = auth.role === "kurucu" ? ["panel", "personel", "ogrenciler", "dersler", "odemeler", "hakedis", "giderler", "rapor", "ogrhakedis"]
-            : auth.role === "mudur" ? (auth.memur ? ["panel", "personel", "ogrenciler", "dersler", "odemeler", "hakedis", "ogrhakedis"] : ["panel", "personel", "ogrenciler", "dersler", "odemeler", "hakedis", "giderler", "rapor", "ogrhakedis"])
-                : ["ogretmen-dersler", "ogretmen-hakedis"];
+        const validTabs = auth.role === "kurucu" ? ["panel", "personel", "ogrenciler", "dersler", "odemeler", "hakedis", "giderler", "rapor", "ogrhakedis", "uygunluk"]
+            : auth.role === "mudur" ? (auth.memur ? ["panel", "personel", "ogrenciler", "dersler", "uygunluk", "odemeler", "hakedis", "ogrhakedis"] : ["panel", "personel", "ogrenciler", "dersler", "uygunluk", "odemeler", "hakedis", "giderler", "rapor", "ogrhakedis"])
+                : ["ogretmen-dersler", "ogretmen-uygunluk", "ogretmen-hakedis"];
         if (!validTabs.includes(tab)) setTab(validTabs[0]);
     }, [auth]);
 
@@ -791,6 +792,21 @@ function App() {
         if (toAdd.length > 0) setLessons([...lessons, ...toAdd]);
     }, [lessons, students, staff, setLessons]);
 
+    // Yeni kayıt / program değişikliği anında tüm cihazlarda bu hafta ve gelecek hafta ders satırları otomatik oluşur (sekme açık kalsa bile)
+    const [todayKey, setTodayKey] = useState(currentWeekKey());
+    useEffect(() => {
+        const refresh = () => setTodayKey(currentWeekKey());
+        const onVis = () => { if (!document.hidden) refresh(); };
+        document.addEventListener("visibilitychange", onVis);
+        window.addEventListener("focus", refresh);
+        const iv = setInterval(refresh, 60000);
+        return () => { document.removeEventListener("visibilitychange", onVis); window.removeEventListener("focus", refresh); clearInterval(iv); };
+    }, []);
+    useEffect(() => {
+        if (!allLoaded || !auth) return;
+        ensureWeekLessons(todayKey);
+    }, [allLoaded, auth, todayKey, ensureWeekLessons]);
+
     // Ders günü değişikliği kaynaklı fazla dersleri temizler (geçmiş / değişikliğin yapıldığı hafta). Eski sürümle açık kalmış bir cihaz bu dersleri geri yazarsa tekrar silinir.
     const latestRef = useRef({});
     latestRef.current = { students, lessons, setStudents, setLessons };
@@ -798,9 +814,12 @@ function App() {
         if (!allLoaded || !auth) return;
         const timer = setTimeout(() => {
             const cur = latestRef.current;
-            const plan = planScheduleFix(cur.students, cur.lessons);
+            const heal = planScheduleHeal(cur.students, cur.lessons);
+            const studentsH = Object.keys(heal).length > 0
+                ? cur.students.map(st => heal[st.id] ? Object.assign({}, st, heal[st.id]) : st) : cur.students;
+            const plan = planScheduleFix(studentsH, cur.lessons);
             const studentsNext = Object.keys(plan.patches).length > 0
-                ? cur.students.map(st => plan.patches[st.id] ? Object.assign({}, st, plan.patches[st.id]) : st) : cur.students;
+                ? studentsH.map(st => plan.patches[st.id] ? Object.assign({}, st, plan.patches[st.id]) : st) : studentsH;
             const rm = new Set(plan.removeIds.concat(planScheduleEnforce(studentsNext, cur.lessons)));
             if (studentsNext !== cur.students) cur.setStudents(studentsNext);
             if (rm.size > 0) cur.setLessons(cur.lessons.filter(l => !rm.has(l.id)));
@@ -838,16 +857,16 @@ function App() {
 
     const TABS_KURUCU = [
         { k: "panel", t: "Panel" }, { k: "personel", t: "Personel" }, { k: "ogrenciler", t: "Öğrenciler" },
-        { k: "dersler", t: "Ders Takvimi" }, { k: "odemeler", t: "Ödemeler" }, { k: "hakedis", t: "Hakedişler" },
+        { k: "dersler", t: "Ders Takvimi" }, { k: "uygunluk", t: "Uygunluk Takvimi" }, { k: "odemeler", t: "Ödemeler" }, { k: "hakedis", t: "Hakedişler" },
         { k: "giderler", t: "Giderler & Harici Gelir" }, { k: "rapor", t: "Kâr/Zarar" }, { k: "ogrhakedis", t: "Öğrenci Hakediş" },
     ];
     const TABS_MUDUR = [
         { k: "panel", t: "Panel" }, { k: "personel", t: "Personel" }, { k: "ogrenciler", t: "Öğrenciler" },
-        { k: "dersler", t: "Ders Takvimi" }, { k: "odemeler", t: "Ödemeler" }, { k: "hakedis", t: "Hakedişler" },
+        { k: "dersler", t: "Ders Takvimi" }, { k: "uygunluk", t: "Uygunluk Takvimi" }, { k: "odemeler", t: "Ödemeler" }, { k: "hakedis", t: "Hakedişler" },
         { k: "giderler", t: "Giderler & Harici Gelir" }, { k: "rapor", t: "Kâr/Zarar" }, { k: "ogrhakedis", t: "Öğrenci Hakediş" }
     ];
     const TABS_MEMUR = TABS_MUDUR.filter(x => x.k !== "giderler" && x.k !== "rapor");
-    const TABS_OGRETMEN = [{ k: "ogretmen-dersler", t: "Derslerim" }, { k: "ogretmen-hakedis", t: "Hakedişim" }];
+    const TABS_OGRETMEN = [{ k: "ogretmen-dersler", t: "Derslerim" }, { k: "ogretmen-uygunluk", t: "Uygunluk Takvimi" }, { k: "ogretmen-hakedis", t: "Hakedişim" }];
     const tabs = role === "kurucu" ? TABS_KURUCU : role === "mudur" ? (auth.memur ? TABS_MEMUR : TABS_MUDUR) : TABS_OGRETMEN;
 
     return (React.createElement("div", { className: "min-h-screen", style: { background: C.bg, color: C.ink } },
@@ -870,7 +889,7 @@ function App() {
                     if (t) setStaff(staff.map(s => s.id === t.id ? Object.assign(Object.assign({}, s), { pin: newPin }) : s));
                     setShowChangePin(false);
                 }, onClose: () => setShowChangePin(false) })),
-            showBackup && auth.mode === "admin" && (React.createElement(BackupModal, { data: { staff, students, lessons, payments, expenses, payouts, kasaAdj }, setters: { staff: setStaff, students: setStudents, lessons: setLessons, payments: setPayments, expenses: setExpenses, payouts: setPayouts, kasaAdj: setKasaAdj }, canRestore: role === "kurucu", onClose: () => setShowBackup(false) })),
+            showBackup && auth.mode === "admin" && (React.createElement(BackupModal, { data: { staff, students, lessons, payments, expenses, payouts, kasaAdj, availability }, setters: { staff: setStaff, students: setStudents, lessons: setLessons, payments: setPayments, expenses: setExpenses, payouts: setPayouts, kasaAdj: setKasaAdj, availability: setAvailability }, canRestore: role === "kurucu", onClose: () => setShowBackup(false) })),
             showChangeAdminPasscode && auth.mode === "admin" && (React.createElement(AdminPasscodeModal, { currentPasscode: role === "kurucu" ? effectiveKurucuPasscode : (auth.memur ? effectiveMemurPasscode : effectiveMudurPasscode), onSave: (newPasscode) => {
                     if (role === "kurucu") setKurucuPasscodeStored(newPasscode);
                     else if (auth.memur) setMemurPasscodeStored(newPasscode);
@@ -882,15 +901,19 @@ function App() {
             tab === "panel" && React.createElement(PanelTab, { staff, students, lessons, payments, expenses, studentCredit, setStudents, role, ensureWeekLessons, isMemur: !!auth.memur }),
             tab === "personel" && React.createElement(PersonelTab, { staff, setStaff, students, setStudents, lessons, setLessons, studentCredit }),
             tab === "ogrenciler" && React.createElement(OgrencilerTab, { students, setStudents, teachers, payments, setPayments, studentCredit, lessons, setLessons, role }),
-            tab === "dersler" && React.createElement(DersTakvimiTab, { lessons, setLessons, students, ensureWeekLessons, teacherById, studentById, canMarkPas: true, isOwner: role === "kurucu", payouts, setPayouts, payments, actor }),
+            tab === "dersler" && React.createElement(DersTakvimiTab, { availability, lessons, setLessons, students, ensureWeekLessons, teacherById, studentById, canMarkPas: true, isOwner: role === "kurucu", payouts, setPayouts, payments, actor }),
             tab === "odemeler" && React.createElement(OdemelerTab, { students, payments, setPayments, studentCredit, staff, role, lessons }),
             tab === "hakedis" && React.createElement(HakedisTab, { lessons, students, teachers, payouts, setPayouts, canUnmark: role === "kurucu" }),
             tab === "giderler" && !auth.memur && React.createElement(GiderlerTab, { expenses, setExpenses, payouts, teachers, role, payments, students, kasaAdj }),
             tab === "ogrhakedis" && React.createElement(OgrenciHakedisTab, { students, payments, lessons }),
+            tab === "uygunluk" && React.createElement(UygunlukTab, { availability, setAvailability, teachers, lessons, students, onlyTeacherId: null }),
             tab === "rapor" && !auth.memur && React.createElement(RaporTab, { payments, payouts, expenses, kasaAdj, setKasaAdj, canAdjust: role === "kurucu", hideBank: role === "mudur", adjBy: "Kurucu (Niyazi Çoban)" }),
             tab === "ogretmen-dersler" && (activeTeacherId
-                ? React.createElement(DersTakvimiTab, { lessons, setLessons, students, ensureWeekLessons, teacherById, studentById, onlyTeacherId: activeTeacherId, canMarkPas: false, isOwner: false, payouts, setPayouts, payments, studentCredit, actor })
+                ? React.createElement(DersTakvimiTab, { availability, lessons, setLessons, students, ensureWeekLessons, teacherById, studentById, onlyTeacherId: activeTeacherId, canMarkPas: false, isOwner: false, payouts, setPayouts, payments, studentCredit, actor })
                 : React.createElement(EmptyState, { text: "Üstteki menüden bir öğretmen seçin." })),
+            tab === "ogretmen-uygunluk" && (activeTeacherId
+                ? React.createElement(UygunlukTab, { availability, setAvailability, teachers, lessons, students, onlyTeacherId: activeTeacherId })
+                : React.createElement(EmptyState, { text: "Öğretmen bulunamadı." })),
             tab === "ogretmen-hakedis" && (activeTeacherId
                 ? React.createElement(HakedisTab, { lessons, students, teachers, payouts, setPayouts, onlyTeacherId: activeTeacherId })
                 : React.createElement(EmptyState, { text: "Üstteki menüden bir öğretmen seçin." }))),
@@ -901,7 +924,7 @@ function App() {
 const GUN_TR = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"];
 function PanelTab({ staff, students, lessons, payments, expenses, studentCredit, setStudents, role, ensureWeekLessons, isMemur }) {
     const hideBank = role === "mudur";
-    useEffect(() => { if (ensureWeekLessons) ensureWeekLessons(currentWeekKey()); }, []);
+    useEffect(() => { if (ensureWeekLessons) ensureWeekLessons(currentWeekKey()); }, [ensureWeekLessons]);
     const aktifOgrenci = students.filter(s => s.status === "aktif");
     const borcluOgrenciler = aktifOgrenci.filter(s => studentCredit(s.id) < 0);
     const borcluSayisi = borcluOgrenciler.length;
@@ -1264,7 +1287,9 @@ function OgrencilerTab({ students, setStudents, teachers, payments, setPayments,
                 const timeDiff = (a, b) => !!a && (a || "") !== (b || "");   // boş saatin doldurulması değişiklik sayılmaz
                 const schedChanged = !!original && (oD.join(",") !== nD.join(",") || timeDiff(original.weeklyTime, normalized.weeklyTime) || timeDiff(original.weeklyTime2, normalized.weeklyTime2));
                 let hist2 = ((original && original.scheduleHistory) || []).map(h => Object.assign({}, h));
-                if (schedChanged) {
+                const hasProcessed = lessons.some(l => l.studentId === editing && l.status && l.status !== "bekliyor");
+                // Henüz hiç ders işlenmemiş (yeni kayıt) öğrencide gün/saat düzeltmesi hemen geçerli olur; eski programa geçmiş kaydı yazılmaz
+                if (schedChanged && hasProcessed) {
                     const until = nextMondayISO();
                     if (!hist2.some(h => h.until === until)) {
                         hist2.push({ until, weeklyDayIndex: original.weeklyDayIndex, weeklyDayIndex2: isSetDay(original.weeklyDayIndex2) ? original.weeklyDayIndex2 : "", weeklyTime: original.weeklyTime || "", weeklyTime2: original.weeklyTime2 || "" });
@@ -1585,14 +1610,14 @@ function Row({ label, value }) { return React.createElement("div", { className: 
     React.createElement("span", { className: "font-medium" }, value)); }
 
 /* ---------------- Ders Takvimi & Yoklama Tab ---------------- */
-function DersTakvimiTab({ lessons, setLessons, students, ensureWeekLessons, teacherById, studentById, onlyTeacherId, canMarkPas, isOwner, payouts, setPayouts, payments, studentCredit, actor }) {
+function DersTakvimiTab({ availability, lessons, setLessons, students, ensureWeekLessons, teacherById, studentById, onlyTeacherId, canMarkPas, isOwner, payouts, setPayouts, payments, studentCredit, actor }) {
     const [weekKey, setWeekKey] = useState(currentWeekKey());
     const [telafiFor, setTelafiFor] = useState(null);
     const [telafiDate, setTelafiDate] = useState("");
     const [telafiOrigDate, setTelafiOrigDate] = useState(null);
     const [showPasWarning, setShowPasWarning] = useState(false);
 
-    useEffect(() => { ensureWeekLessons(weekKey); }, [weekKey]);
+    useEffect(() => { ensureWeekLessons(weekKey); }, [weekKey, ensureWeekLessons]);
 
     let weekLessons = lessons.filter(l => l.weekKey === weekKey || (l.isTelafi && l.date && weekKeyOf(fromISODate(l.date)) === weekKey));
     if (onlyTeacherId) weekLessons = weekLessons.filter(l => l.teacherId === onlyTeacherId);
@@ -1854,6 +1879,27 @@ function DersTakvimiTab({ lessons, setLessons, students, ensureWeekLessons, teac
         telafiFor && (React.createElement(Modal, { title: "Telafi Dersi Planla", onClose: () => { setTelafiFor(null); setTelafiOrigDate(null); } },
             React.createElement("p", { className: "text-sm mb-3", style: { color: C.inkSoft } }, (isOwner ? "Kurs Sahibi olarak 6 gün sınırı olmadan, mazeret tarihinden sonraki (" + (telafiMinDate ? fmtDateTR(telafiMinDate) : "") + " ve sonrası) istediğiniz bir günü seçebilirsiniz." : "Telafi dersi için sonraki 6 gün içinden (" + (telafiMinDate ? fmtDateTR(telafiMinDate) : "") + " – " + (telafiMaxDate ? fmtDateTR(telafiMaxDate) : "") + ") bir gün seçin.")),
             (function () { const o = lessons.find(l => l.id === telafiFor); const q = (o && !isOwner) ? telafiQuota(o) : null; return q ? React.createElement("p", { className: "text-xs mb-3", style: { color: C.inkSoft } }, "Telafi hakkı: bu ders paketinde " + (q.used + 1) + ". telafi (pakette en fazla " + q.limit + " telafi tanımlanabilir).") : null; })(),
+            (function () {
+                const o = lessons.find(l => l.id === telafiFor); if (!o) return null;
+                const rec = (availability || []).find(a => a.teacherId === o.teacherId);
+                const tName = (teacherById(o.teacherId) || {}).name || "Öğretmen";
+                if (!rec || !rec.slots || !rec.slots.length) return React.createElement("div", { className: "text-xs mb-3", style: { color: C.inkSoft } }, tName + " Uygunluk Takvimi'ni henüz doldurmamış.");
+                const set = new Set(rec.slots); const sum = uygSummary(set);
+                let chk = null;
+                if (telafiDate) {
+                    const wd = (fromISODate(telafiDate).getDay() + 6) % 7;
+                    const dayTimes = UYG_SAATLER.filter(t => set.has(wd + "|" + t));
+                    const lt = o.time || "";
+                    const exact = lt && set.has(wd + "|" + lt);
+                    chk = dayTimes.length === 0
+                        ? React.createElement(Pill, { tone: "danger" }, GUN_TR[wd] + " günü öğretmen uygun değil")
+                        : (lt && !exact ? React.createElement(Pill, { tone: "warning" }, GUN_TR[wd] + " uygun gün, ama " + lt + " saati işaretli değil") : React.createElement(Pill, { tone: "success" }, GUN_TR[wd] + (lt ? " " + lt : "") + " öğretmenin uygunluğuna uyuyor"));
+                }
+                return React.createElement("div", { className: "mb-3", style: { background: C.bg, border: "1px solid " + C.line, borderRadius: 10, padding: 10 } },
+                    React.createElement("div", { className: "text-xs mb-1", style: { color: C.inkSoft, fontWeight: 700 } }, tName + " – telafi için uygun zamanlar"),
+                    sum.map(r => React.createElement("div", { key: r.day, className: "text-sm" }, React.createElement("b", null, GUN_TR[r.day] + ": "), React.createElement("span", { style: monoFont }, r.text))),
+                    chk && React.createElement("div", { className: "mt-2" }, chk));
+            })(),
             React.createElement("label", { style: labelStyle }, "Telafi Tarihi"),
             React.createElement("input", { style: inputStyle, type: "date", value: telafiDate, min: telafiMinDate, max: telafiMaxDate, onChange: e => setTelafiDate(e.target.value) }),
             React.createElement("div", { className: "flex justify-end gap-2 pt-4" },
@@ -2082,6 +2128,100 @@ const RUSEN_AYAZ_MUAFIYET_BITIS = "2026-12-14";   // Bu tarihten (dahil) itibare
 function isRusenAyaz(teacherName) {
     return !!teacherName && teacherName.trim().toLocaleLowerCase("tr") === "ruşen ayaz";
 }
+/* ---------------- Uygunluk Takvimi (telafi için öğretmen müsaitliği) ---------------- */
+const UYG_SAATLER = (function () { const a = []; for (let h = 9; h <= 21; h++) { a.push(pad(h) + ":00"); a.push(pad(h) + ":30"); } return a; })();
+function uygEndTime(t) { const [h, m] = t.split(":").map(Number); const tot = h * 60 + m + 30; return pad(Math.floor(tot / 60)) + ":" + pad(tot % 60); }
+function uygSummary(slots) {
+    const out = [];
+    for (let d = 0; d < 7; d++) {
+        const times = UYG_SAATLER.filter(t => slots.has(d + "|" + t));
+        if (!times.length) continue;
+        const ranges = []; let start = times[0], prev = times[0];
+        for (let i = 1; i <= times.length; i++) {
+            const t = times[i];
+            if (t && uygEndTime(prev) === t) { prev = t; continue; }
+            ranges.push(start + "–" + uygEndTime(prev));
+            start = t; prev = t;
+        }
+        out.push({ day: d, text: ranges.join(", ") });
+    }
+    return out;
+}
+function UygunlukTab({ availability, setAvailability, teachers, lessons, students, onlyTeacherId }) {
+    const activeTeachers = teachers.filter(t => t.status !== "ayrildi");
+    const [pickedId, setPickedId] = useState(onlyTeacherId || (activeTeachers[0] ? activeTeachers[0].id : ""));
+    const teacherId = onlyTeacherId || pickedId;
+    const editable = !!onlyTeacherId;
+    const rec = availability.find(a => a.teacherId === teacherId);
+    const savedSlots = useMemo(() => new Set(rec ? rec.slots : []), [rec]);
+    const [draft, setDraft] = useState(null);   // null = kayıtlı hali göster
+    const dragRef = useRef(null);
+    useEffect(() => { setDraft(null); }, [teacherId]);
+    useEffect(() => {
+        const up = () => { dragRef.current = null; };
+        window.addEventListener("mouseup", up);
+        return () => { window.removeEventListener("mouseup", up); };
+    }, []);
+    const slots = draft || savedSlots;
+    const dirty = !!draft;
+    const teacher = teachers.find(t => t.id === teacherId);
+
+    function apply(key, mode) {
+        setDraft(prev => { const n = new Set(prev || savedSlots); if (mode === "add") n.add(key); else n.delete(key); return n; });
+    }
+    function onDown(key) { if (!editable) return; const mode = slots.has(key) ? "remove" : "add"; dragRef.current = mode; apply(key, mode); }
+    function onEnter(key) { if (editable && dragRef.current) apply(key, dragRef.current); }
+    function toggleDay(d) {
+        if (!editable) return;
+        const all = UYG_SAATLER.every(t => slots.has(d + "|" + t));
+        setDraft(prev => { const n = new Set(prev || savedSlots); UYG_SAATLER.forEach(t => { if (all) n.delete(d + "|" + t); else n.add(d + "|" + t); }); return n; });
+    }
+    function clearAll() { if (editable && confirm("Tüm seçimler temizlensin mi?")) setDraft(new Set()); }
+    function save() {
+        if (!teacherId || !draft) return;
+        const next = { id: "uyg_" + teacherId, teacherId, slots: Array.from(draft).sort(), updatedAt: new Date().toISOString() };
+        setAvailability(availability.some(a => a.teacherId === teacherId) ? availability.map(a => a.teacherId === teacherId ? next : a) : availability.concat([next]));
+        setDraft(null);
+    }
+
+    const summary = uygSummary(slots);
+    const cellBase = { height: 26, border: "1px solid " + C.line, padding: 0, userSelect: "none", touchAction: "manipulation" };
+
+    return (React.createElement("div", null,
+        React.createElement(SectionTitle, { eyebrow: editable ? "Telafi için müsait olduğum zamanlar" : "Öğretmen müsaitliği", title: "Uygunluk Takvimi" }),
+        !editable && React.createElement("div", { style: Object.assign(Object.assign({}, cardStyle), { padding: 14, marginBottom: 14 }) },
+            React.createElement("label", { style: labelStyle }, "Öğretmen"),
+            activeTeachers.length === 0 ? React.createElement("div", { className: "text-sm", style: { color: C.inkSoft } }, "Kayıtlı öğretmen yok.") :
+                React.createElement("select", { style: inputStyle, value: teacherId, onChange: e => setPickedId(e.target.value) }, activeTeachers.map(t => React.createElement("option", { key: t.id, value: t.id }, t.name)))),
+        editable && React.createElement("p", { className: "text-sm mb-3", style: { color: C.inkSoft } }, "Telafi dersi verebileceğiniz gün ve saatleri işaretleyin (tek tek dokunun ya da fareyle sürükleyin). Seçimleriniz siz değiştirmediğiniz sürece sonraki haftalarda da aynen geçerli kalır. Bitirince “Kaydet”e basın."),
+        !teacherId ? React.createElement(EmptyState, { text: "Bir öğretmen seçin." }) : React.createElement(React.Fragment, null,
+            React.createElement("div", { className: "flex items-center justify-between flex-wrap gap-2 mb-3" },
+                React.createElement("div", { className: "text-sm", style: { fontWeight: 600 } }, teacher ? teacher.name : "—",
+                    rec && rec.updatedAt ? React.createElement("span", { className: "text-xs", style: { color: C.inkSoft, fontWeight: 400, marginLeft: 8 } }, "Son güncelleme: " + fmtDateTR(rec.updatedAt.slice(0, 10))) : null),
+                editable && React.createElement("div", { className: "flex gap-2" },
+                    dirty && React.createElement(Pill, { tone: "warning" }, "Kaydedilmemiş değişiklik"),
+                    React.createElement("button", { style: btnStyle("ghost"), onClick: clearAll }, "Temizle"),
+                    dirty && React.createElement("button", { style: btnStyle("ghost"), onClick: () => setDraft(null) }, "Vazgeç"),
+                    React.createElement("button", { style: Object.assign({}, btnStyle("primary"), { opacity: dirty ? 1 : 0.5 }), disabled: !dirty, onClick: save }, "Kaydet"))),
+            !editable && !rec && React.createElement("div", { className: "text-sm mb-3", style: { color: C.danger } }, "Bu öğretmen henüz uygunluk takvimini doldurmamış."),
+            summary.length > 0 && React.createElement("div", { style: Object.assign(Object.assign({}, cardStyle), { padding: 14, marginBottom: 14 }) },
+                React.createElement("div", { className: "text-xs mb-2", style: { color: C.inkSoft, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em" } }, "Telafi yapılabilecek zamanlar"),
+                summary.map(r => React.createElement("div", { key: r.day, className: "text-sm", style: { padding: "3px 0" } }, React.createElement("b", null, GUN_TR[r.day] + ": "), React.createElement("span", { style: monoFont }, r.text)))),
+            React.createElement("div", { style: Object.assign(Object.assign({}, cardStyle), { overflowX: "auto", padding: 8 }) },
+                React.createElement("table", { style: { borderCollapse: "collapse", width: "100%", minWidth: 520 } },
+                    React.createElement("thead", null, React.createElement("tr", null,
+                        React.createElement("th", { style: { width: 56 } }),
+                        GUN_TR.map((g, d) => React.createElement("th", { key: d, onClick: () => toggleDay(d), title: editable ? "Tüm günü seç / kaldır" : "", style: { fontSize: 12, padding: "6px 2px", color: C.primary, cursor: editable ? "pointer" : "default" } }, g.slice(0, 3))))),
+                    React.createElement("tbody", null, UYG_SAATLER.map(t => React.createElement("tr", { key: t },
+                        React.createElement("td", { style: Object.assign({}, monoFont, { fontSize: 11, color: C.inkSoft, paddingRight: 6, textAlign: "right", whiteSpace: "nowrap" }) }, t),
+                        GUN_TR.map((g, d) => {
+                            const key = d + "|" + t; const on = slots.has(key);
+                            return React.createElement("td", { key: d, onMouseDown: (e) => { e.preventDefault(); onDown(key); }, onMouseEnter: () => onEnter(key),
+                                style: Object.assign({}, cellBase, { background: on ? C.success : "white", cursor: editable ? "pointer" : "default", opacity: on ? 1 : 1 }), title: g + " " + t + "–" + uygEndTime(t) });
+                        })))))),
+            React.createElement("p", { className: "text-xs mt-2", style: { color: C.inkSoft } }, "Yeşil kutular telafi için müsait olunan 30 dakikalık dilimlerdir."))));
+}
+
 // Ders günü değişikliğinde geçmiş haftalara yanlışlıkla eklenen (hiç işaretlenmemiş) ders günlerini bulur
 const SCHEDULE_FIX_NAMES = ["meryem şahin", "meyem şahin", "serra efek", "asel çebi", "sena gülsüm güney"];
 const SCHEDULE_FIX_CUTOFF = "2026-12-07";
@@ -2132,6 +2272,21 @@ function planScheduleEnforce(students, lessons) {
         if (![sch.d1, sch.d2].filter(isSetDay).map(Number).includes(wdOf(l.date))) out.push(l.id);
     });
     return out;
+}
+
+// Hiç ders işlenmemiş öğrencide, henüz uygulanmamış (gelecek haftaya ertelenmiş) program geçmişi kaydı hatalıdır: yeni kayıt düzeltmesi bu haftanın dersini gizlemesin diye silinir
+function planScheduleHeal(students, lessons) {
+    const patches = {};
+    const cur = currentWeekKey();
+    const processed = new Set();
+    lessons.forEach(l => { if (l.status && l.status !== "bekliyor") processed.add(l.studentId); });
+    students.forEach(st => {
+        const h = st.scheduleHistory || [];
+        if (!h.length || processed.has(st.id)) return;
+        const keep = h.filter(e => e.until <= cur);
+        if (keep.length !== h.length) patches[st.id] = { scheduleHistory: keep };
+    });
+    return patches;
 }
 
 function lessonTimeOf(l, student, byIdMap) {
