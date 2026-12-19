@@ -405,7 +405,7 @@ function suggestFee(f) {
 function plannedLessonsUntil(st, lessons, fromIso, toIso) {
     const rows = lessons.filter(l => l.studentId === st.id);
     const start = st.firstLessonDate || st.registerDate || "";
-    let n = 0;
+    let n = rows.filter(l => l.status === "bekliyor" && l.date < fromIso && l.date >= addDays(fromIso, -14)).length;   // henüz işaretlenmemiş yakın geçmiş dersler
     for (let d = fromIso; d <= toIso; d = addDays(d, 1)) {
         const dayRows = rows.filter(l => l.date === d);
         n += dayRows.filter(l => l.status === "bekliyor").length;
@@ -457,7 +457,7 @@ function computePurchases(st, payments, extra, opts) {
         const R = credits - usedA + (Number(st.creditAdjustment) || 0);
         const pOld = studentLessonPriceAt(st, addDays(TARIFF_CUTOFF, -1));
         const pNew = studentLessonPriceAt(st, TARIFF_CUTOFF);
-        trans = { R, pOld, pNew };
+        trans = { R, pOld, pNew, pool };
         if (R === 1) { oldHeld = 1; return; }
         const B = round2(R * pOld + pool);
         const n = Math.floor(B / pNew + 1e-9);
@@ -524,7 +524,18 @@ function projectJanuary(st, payments, lessons) {
     else if (R === 1) rule = "Tek ders eski fiyattan";
     else if (R === 0) rule = "Hak yok";
     else rule = Math.abs(R) + " ders borç → yeni tarifeye aktarıldı";
-    return { st, creditNow, balNow, nProj, R, rule, pOld, pNew, oldFee: studentFeeAt(st, addDays(TARIFF_CUTOFF, -1)), newFee, creditJan, balJan, due: Math.max(0, Math.round(newFee - balJan)) };
+    // Son aidata ek borç: ocağa sarkan 2+ ders (borçluysa borç eski aidattan kapandıktan sonra kalan hak) yeni ders başı ücretle yeniden değerlenir
+    let extra = 0, rEff = R, debtPay = 0, debtPk = 0;
+    if (cp.trans && !manual) {
+        if (R < 0) {
+            const size = studentPackageSizeAt(v, addDays(TARIFF_CUTOFF, -1));
+            debtPk = Math.ceil(-R / size);
+            debtPay = debtPk * studentFeeAt(v, addDays(TARIFF_CUTOFF, -1));
+            rEff = R + debtPk * size;
+        }
+        if (rEff >= 2) extra = Math.max(0, Math.ceil(rEff * (pNew - pOld) - cp.trans.pool - 1e-9));
+    }
+    return { st, creditNow, balNow, nProj, R, rEff, extra, debtPay, debtPk, rule, pOld, pNew, oldFee: studentFeeAt(st, addDays(TARIFF_CUTOFF, -1)), newFee, creditJan, balJan, };
 }
 
 function legacyPaidCredits(studentId, payments) {
@@ -2384,7 +2395,8 @@ function OcakDurumTab({ students, setStudents, payments, lessons, teachers, role
     });
     const totAlacak = rows.reduce((a, r) => a + (r.balJan > 0 ? r.balJan : 0), 0);
     const totBorc = rows.reduce((a, r) => a + (r.balJan < 0 ? -r.balJan : 0), 0);
-    const totDue = rows.reduce((a, r) => a + r.due, 0);
+    const totExtra = rows.reduce((a, r) => a + r.extra, 0);
+    const nExtra = rows.filter(r => r.extra > 0).length;
     const nHobi = rows.filter(r => studentCategory(r.st) === "hobi").length;
     function setCategory(id, c) {
         setStudents(students.map(s => {
@@ -2401,12 +2413,12 @@ function OcakDurumTab({ students, setStudents, payments, lessons, teachers, role
         React.createElement("div", { style: Object.assign({}, monoFont, { fontSize: 18, fontWeight: 700, color: tone || C.ink }) }, val));
     return React.createElement("div", null,
         React.createElement(SectionTitle, { eyebrow: "1 Ocak 2027 itibarıyla", title: "Ocak Durum" }),
-        React.createElement("p", { className: "text-sm mb-3", style: { color: C.inkSoft } }, "Aralık sonuna kadar kalan planlı dersler işlenmiş sayılarak her öğrencinin 1 Ocak 2027 hâli hesaplanır. 1 Ocak'ta kalan 2 veya daha fazla ders hakkı, eski ders başı ücretle TL'ye çevrilip yeni kayıt ücretinden hesaplanan ders başı ücrete bölünür; tek (1) kalan ders eski fiyattan sayılır, ardından yeni tarife başlar. Aralıkta ödeme girildikçe ve ders işaretlendikçe tablo kendiliğinden güncellenir."),
+        React.createElement("p", { className: "text-sm mb-3", style: { color: C.inkSoft } }, "Aralık sonuna kadar kalan planlı dersler işlenmiş sayılarak her öğrencinin 1 Ocak 2027 hâli hesaplanır. 1 Ocak'ta kalan 2 veya daha fazla ders hakkı, eski ders başı ücretle TL'ye çevrilip yeni kayıt ücretinden hesaplanan ders başı ücrete bölünür; tek (1) kalan ders eski fiyattan sayılır, ardından yeni tarife başlar. Aralıkta ödeme girildikçe ve öğretmen ders takviminde pas / mazeretli / yapıldı işaretledikçe (işlenmemiş dersler Ocak'a sarkar) tablo kendiliğinden güncellenir. “Son aidata ek borç”: Aralık aidatını yatıran (ya da borcunu eski aidattan kapatan) öğrencinin Ocak'a sarkan 2+ dersi için yeni ders başı ücretle arasındaki fark; yeni döneme düzenli geçmek için aidatına ek olarak yatırması gereken tutardır."),
         React.createElement("div", { className: "flex flex-wrap gap-3 mb-4" },
             stat("Öğrenci (hobi / sertifika)", rows.length + " (" + nHobi + " / " + (rows.length - nHobi) + ")"),
             stat("Toplam alacak (1 Ocak)", fmtTL(totAlacak), C.success),
             stat("Toplam borç (1 Ocak)", fmtTL(totBorc), C.danger),
-            stat("Ocak aidatında toplam ödenecek", fmtTL(totDue))),
+            stat("Son aidata ek borç (toplam, " + nExtra + " öğrenci)", fmtTL(totExtra), C.danger)),
         React.createElement("div", { className: "flex flex-wrap gap-2 mb-3" },
             React.createElement("input", { style: Object.assign({}, inputStyle, { maxWidth: 220 }), placeholder: "Öğrenci ara…", value: search, onChange: e => setSearch(e.target.value) }),
             React.createElement("select", { style: Object.assign({}, inputStyle, { maxWidth: 170 }), value: filter, onChange: e => setFilter(e.target.value) },
@@ -2417,7 +2429,7 @@ function OcakDurumTab({ students, setStudents, payments, lessons, teachers, role
             React.createElement("div", { style: Object.assign(Object.assign({}, cardStyle), { overflowX: "auto" }) },
                 React.createElement("table", { className: "w-full", style: { minWidth: 1250 } },
                     React.createElement("thead", null, React.createElement("tr", null,
-                        ["Öğrenci", "Tür / Enstrüman", "Kategori", "Kayıt Ücreti (eski → yeni)", "Ders Başı (eski → yeni)", "Şu An Ders Hakkı", "Şu An Bakiye", "Aralıkta Kalan Ders", "1 Ocak Ders Hakkı", "Geçiş Kuralı", "1 Ocak Yeni Hak", "1 Ocak Bakiye", "Ocak Aidatında Ödenecek"].map((h, i) => React.createElement(Th, { key: i }, h)))),
+                        ["Öğrenci", "Tür / Enstrüman", "Kategori", "Kayıt Ücreti (eski → yeni)", "Ders Başı (eski → yeni)", "Şu An Ders Hakkı", "Şu An Bakiye", "Aralıkta Kalan Ders (takvimden)", "Ocağa Sarkan Ders", "Geçiş Kuralı", "1 Ocak Yeni Hak", "1 Ocak Bakiye", "Son Aidata Ek Borç"].map((h, i) => React.createElement(Th, { key: i }, h)))),
                     React.createElement("tbody", null, shown.map(r => {
                         const s = r.st;
                         const hakTxt = (c) => c < 0 ? Math.abs(c) + " borçlu" : c + " ders";
@@ -2437,7 +2449,10 @@ function OcakDurumTab({ students, setStudents, payments, lessons, teachers, role
                             React.createElement(Td, { style: { fontSize: 12 } }, r.rule),
                             React.createElement(Td, null, React.createElement(Pill, { tone: r.creditJan < 0 ? "danger" : "success" }, hakTxt(r.creditJan))),
                             React.createElement(Td, { style: Object.assign({}, monoFont, { fontWeight: 700 }) }, r.balJan < -0.5 ? React.createElement("span", { style: { color: C.danger } }, "Borç " + fmtTL(-r.balJan)) : (r.balJan > 0.5 ? React.createElement("span", { style: { color: C.success } }, "Alacak " + fmtTL(r.balJan)) : "—")),
-                            React.createElement(Td, { style: monoFont }, fmtTL(r.due)));
+                            React.createElement(Td, { style: monoFont }, r.extra > 0
+                                ? React.createElement("div", null, React.createElement("span", { style: { color: C.danger, fontWeight: 700 } }, fmtTL(r.extra)),
+                                    React.createElement("div", { className: "text-xs", style: { color: C.inkSoft, fontFamily: "inherit" } }, r.rEff + " ders × (" + fmtTLd(r.pNew) + " − " + fmtTLd(r.pOld) + ")" + (r.debtPk > 0 ? " · önce eski aidattan " + fmtTL(r.debtPay) + " yatmalı" : "")))
+                                : (r.debtPk > 0 ? React.createElement("span", { className: "text-xs", style: { color: C.inkSoft, fontFamily: "inherit" } }, "Eski aidattan " + fmtTL(r.debtPay) + " yatmalı; ek borç yok") : "—")));
                     })))),
         React.createElement("p", { className: "text-xs mt-2", style: { color: C.inkSoft } }, "Yeni kayıt ücretleri: Bateri (hobi) 8.000 ₺ · diğer bireysel hobi 7.300 ₺ · sertifika (bateri dahil) 8.000 ₺ · grup (hobi ve sertifika) 5.000 ₺; ders başı ücret = kayıt ücreti ÷ 4 (haftada 2 gün alan bireysel öğrencide kayıt ücreti iki katı, ÷ 8). Kategoriyi buradan veya öğrenci düzenleme ekranından değiştirebilirsiniz."));
 }
