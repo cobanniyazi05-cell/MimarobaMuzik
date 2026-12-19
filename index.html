@@ -542,7 +542,8 @@ function projectJanuary(st, payments, lessons) {
         }
     }
     const single = !manual && R === 1;   // Ocak'a tek ders sarkıyorsa borçlu / alacaklı gösterilmez
-    const balShow = single ? 0 : balJan;
+    // Aidatsız dersi olan öğrencide bakiye = toplam borç (Aralık dersleri eski, Ocak'a sarkan dersler yeni ders başı ücretle)
+    const balShow = (pay && pay.amount > 0) ? -pay.amount : (single ? 0 : balJan);
     return { st, creditNow, balNow, nProj, R, extra, pay, single, balShow, rule, pOld, pNew, oldFee: studentFeeAt(st, addDays(TARIFF_CUTOFF, -1)), newFee, creditJan, balJan, };
 }
 
@@ -2428,8 +2429,7 @@ function OcakDurumTab({ students, setStudents, payments, lessons, teachers, role
             stat("Öğrenci (hobi / sertifika)", rows.length + " (" + nHobi + " / " + (rows.length - nHobi) + ")"),
             stat("Toplam alacak (1 Ocak)", fmtTL(totAlacak), C.success),
             stat("Toplam borç (1 Ocak)", fmtTL(totBorc), C.danger),
-            stat("Son aidata ek borç (" + nExtra + " öğrenci)", fmtTL(totExtra), C.danger),
-            stat("Toplam borç — aidatsız dersler (" + nPay + " öğrenci)", fmtTL(totPay), C.danger)),
+            stat("Son aidata ek borç (" + nExtra + " öğrenci)", fmtTL(totExtra), C.danger)),
         React.createElement("div", { className: "flex flex-wrap gap-2 mb-3" },
             React.createElement("input", { style: Object.assign({}, inputStyle, { maxWidth: 220 }), placeholder: "Öğrenci ara…", value: search, onChange: e => setSearch(e.target.value) }),
             React.createElement("select", { style: Object.assign({}, inputStyle, { maxWidth: 170 }), value: filter, onChange: e => setFilter(e.target.value) },
@@ -2440,7 +2440,7 @@ function OcakDurumTab({ students, setStudents, payments, lessons, teachers, role
             React.createElement("div", { style: Object.assign(Object.assign({}, cardStyle), { overflowX: "auto" }) },
                 React.createElement("table", { className: "w-full", style: { minWidth: 1250 } },
                     React.createElement("thead", null, React.createElement("tr", null,
-                        ["Öğrenci", "Tür / Enstrüman", "Kategori", "Kayıt Ücreti (eski → yeni)", "Ders Başı (eski → yeni)", "Şu An Ders Hakkı", "Şu An Bakiye", "Aralıkta Kalan Ders (takvimden)", "Ocağa Sarkan Ders", "Geçiş Kuralı", "1 Ocak Yeni Hak", "1 Ocak Bakiye", "Son Aidata Ek Borç / Toplam Borç"].map((h, i) => React.createElement(Th, { key: i }, h)))),
+                        ["Öğrenci", "Tür / Enstrüman", "Kategori", "Kayıt Ücreti (eski → yeni)", "Ders Başı (eski → yeni)", "Şu An Ders Hakkı", "Şu An Bakiye", "Aralıkta Kalan Ders (takvimden)", "Ocağa Sarkan Ders", "Geçiş Kuralı", "1 Ocak Yeni Hak", "1 Ocak Bakiye (toplam borç)", "Dökümü / Ek Borç"].map((h, i) => React.createElement(Th, { key: i }, h)))),
                     React.createElement("tbody", null, shown.map(r => {
                         const s = r.st;
                         const hakTxt = (c) => c < 0 ? Math.abs(c) + " borçlu" : c + " ders";
