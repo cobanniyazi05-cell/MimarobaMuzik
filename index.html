@@ -2438,36 +2438,37 @@ function OcakDurumTab({ students, setStudents, payments, lessons, teachers, role
                 React.createElement("option", { value: "hepsi" }, "Hobi + Sertifika"), React.createElement("option", { value: "hobi" }, "Hobi"), React.createElement("option", { value: "sertifika" }, "Sertifika"))),
         shown.length === 0 ? React.createElement(EmptyState, { text: "Gösterilecek öğrenci yok." }) :
             React.createElement("div", { style: Object.assign(Object.assign({}, cardStyle), { overflowX: "auto" }) },
-                React.createElement("table", { className: "w-full", style: { minWidth: 1250 } },
+                React.createElement("table", { className: "w-full", style: { fontSize: 12 } },
                     React.createElement("thead", null, React.createElement("tr", null,
-                        ["Öğrenci", "Tür / Enstrüman", "Kategori", "Kayıt Ücreti (eski → yeni)", "Ders Başı (eski → yeni)", "Şu An Ders Hakkı", "Şu An Bakiye", "Aralıkta Kalan Ders (takvimden)", "Ocağa Sarkan Ders", "Geçiş Kuralı", "1 Ocak Yeni Hak", "1 Ocak Bakiye (toplam borç)", "Dökümü / Ek Borç"].map((h, i) => React.createElement(Th, { key: i }, h)))),
+                        ["Öğrenci", "Kategori", "Kayıt Ücreti / Ders Başı (eski → yeni)", "Şu An (hak / bakiye)", "Aralıkta Kalan Ders", "Ocağa Sarkan Ders", "Geçiş Kuralı / 1 Ocak Yeni Hak", "1 Ocak Bakiye (toplam borç)", "Döküm / Ek Borç"].map((h, i) => React.createElement(Th, { key: i }, h)))),
                     React.createElement("tbody", null, shown.map(r => {
                         const s = r.st;
                         const hakTxt = (c) => c < 0 ? Math.abs(c) + " borçlu" : c + " ders";
+                        const m = (x) => Number.isInteger(x) ? fmtTL(x) : fmtTLd(x);
+                        const nw = { whiteSpace: "nowrap" };
+                        const sub = { color: C.inkSoft, fontSize: 11, marginTop: 2 };
                         return React.createElement("tr", { key: s.id },
-                            React.createElement(Td, null, s.name),
-                            React.createElement(Td, { style: { fontSize: 12 } }, (s.courseType === "grup" ? "Grup" : "Bireysel") + " · " + (s.instrument || "")),
+                            React.createElement(Td, null, React.createElement("div", { style: { fontWeight: 600 } }, s.name), React.createElement("div", { style: sub }, (s.courseType === "grup" ? "Grup" : "Bireysel") + " · " + (s.instrument || ""))),
                             React.createElement(Td, null, canEdit
-                                ? React.createElement("select", { style: Object.assign({}, inputStyle, { padding: "4px 6px", width: 105 }), value: studentCategory(s), onChange: e => setCategory(s.id, e.target.value) },
+                                ? React.createElement("select", { style: Object.assign({}, inputStyle, { padding: "4px 6px", width: 96 }), value: studentCategory(s), onChange: e => setCategory(s.id, e.target.value) },
                                     React.createElement("option", { value: "hobi" }, "Hobi"), React.createElement("option", { value: "sertifika" }, "Sertifika"))
                                 : React.createElement(Pill, { tone: studentCategory(s) === "sertifika" ? "accent" : "neutral" }, categoryLabel(s))),
-                            React.createElement(Td, { style: monoFont }, fmtTL(r.oldFee) + " → " + fmtTL(r.newFee)),
-                            React.createElement(Td, { style: monoFont }, fmtTLd(r.pOld) + " → " + fmtTLd(r.pNew)),
-                            React.createElement(Td, null, React.createElement(Pill, { tone: r.creditNow < 0 ? "danger" : "success" }, hakTxt(r.creditNow))),
-                            React.createElement(Td, { style: monoFont }, r.balNow < -0.5 ? React.createElement("span", { style: { color: C.danger } }, "-" + fmtTL(-r.balNow)) : fmtTL(r.balNow)),
+                            React.createElement(Td, { style: Object.assign({}, monoFont, nw) }, React.createElement("div", null, fmtTL(r.oldFee) + " → " + fmtTL(r.newFee)), React.createElement("div", { style: sub }, m(r.pOld) + " → " + m(r.pNew))),
+                            React.createElement(Td, { style: nw }, React.createElement(Pill, { tone: r.creditNow < 0 ? "danger" : "success" }, hakTxt(r.creditNow)),
+                                React.createElement("div", { style: Object.assign({}, sub, monoFont, r.balNow < -0.5 ? { color: C.danger } : {}) }, r.balNow < -0.5 ? "-" + fmtTL(-r.balNow) : fmtTL(r.balNow))),
                             React.createElement(Td, null, r.nProj),
-                            React.createElement(Td, null, React.createElement(Pill, { tone: r.R < 0 ? "danger" : (r.R >= 2 ? "success" : "warning") }, hakTxt(r.R))),
-                            React.createElement(Td, { style: { fontSize: 12 } }, r.rule),
-                            React.createElement(Td, null, r.single ? React.createElement(Pill, { tone: "warning" }, "1 ders (eski fiyat)") : React.createElement(Pill, { tone: r.creditJan < 0 ? "danger" : "success" }, hakTxt(r.creditJan))),
-                            React.createElement(Td, { style: Object.assign({}, monoFont, { fontWeight: 700 }) }, r.balShow < -0.5 ? React.createElement("span", { style: { color: C.danger } }, "Borç " + fmtTL(-r.balShow)) : (r.balShow > 0.5 ? React.createElement("span", { style: { color: C.success } }, "Alacak " + fmtTL(r.balShow)) : "—")),
-                            React.createElement(Td, { style: monoFont }, r.pay && r.pay.amount > 0
-                                ? React.createElement("div", null, React.createElement("span", { style: { color: C.danger, fontWeight: 700 } }, "Toplam borç: " + fmtTL(r.pay.amount)),
-                                    React.createElement("div", { className: "text-xs", style: { color: C.inkSoft, fontFamily: "inherit" } },
-                                        "Aralık ödenmemiş: " + (r.pay.dTaught > 0 ? r.pay.dTaught + " borçlu ders" + (r.pay.dPlan > 0 ? " + " : "") : "") + (r.pay.dPlan > 0 ? r.pay.dPlan + " planlı ders" : "") + " = " + r.pay.uPre + " × " + fmtTLd(r.pOld) + " = " + fmtTL(r.pay.decAmt)),
-                                    r.pay.jan > 0 && React.createElement("div", { className: "text-xs", style: { color: C.inkSoft, fontFamily: "inherit" } }, "Ocak'a sarkan: " + r.pay.jan + " × " + fmtTLd(r.pNew) + " = " + fmtTL(r.pay.janAmt)),
-                                    r.pay.lo > 0.5 && React.createElement("div", { className: "text-xs", style: { color: C.inkSoft, fontFamily: "inherit" } }, "Artan bakiye düşüldü: −" + fmtTL(r.pay.lo)))                                 : (r.extra > 0
-                                    ? React.createElement("div", null, React.createElement("span", { style: { color: C.danger, fontWeight: 700 } }, "Ek borç: " + fmtTL(r.extra)),
-                                        React.createElement("div", { className: "text-xs", style: { color: C.inkSoft, fontFamily: "inherit" } }, r.R + " ders × (" + fmtTLd(r.pNew) + " − " + fmtTLd(r.pOld) + ")"))
+                            React.createElement(Td, { style: nw }, React.createElement(Pill, { tone: r.R < 0 ? "danger" : (r.R >= 2 ? "success" : "warning") }, hakTxt(r.R))),
+                            React.createElement(Td, null, React.createElement("div", { style: { fontSize: 11 } }, r.rule),
+                                React.createElement("div", { style: { marginTop: 3 } }, r.single ? React.createElement(Pill, { tone: "warning" }, "1 ders (eski fiyat)") : React.createElement(Pill, { tone: r.creditJan < 0 ? "danger" : "success" }, hakTxt(r.creditJan)))),
+                            React.createElement(Td, { style: Object.assign({}, monoFont, nw, { fontWeight: 700 }) }, r.balShow < -0.5 ? React.createElement("span", { style: { color: C.danger } }, "Borç " + fmtTL(-r.balShow)) : (r.balShow > 0.5 ? React.createElement("span", { style: { color: C.success } }, "Alacak " + fmtTL(r.balShow)) : "—")),
+                            React.createElement(Td, { style: { minWidth: 190 } }, r.pay && r.pay.amount > 0
+                                ? React.createElement("div", null, React.createElement("div", { style: { color: C.danger, fontWeight: 700 } }, "Toplam borç: " + fmtTL(r.pay.amount)),
+                                    React.createElement("div", { style: sub }, "Aralık: " + (r.pay.dTaught > 0 ? r.pay.dTaught + " borçlu" + (r.pay.dPlan > 0 ? " + " : "") : "") + (r.pay.dPlan > 0 ? r.pay.dPlan + " planlı" : "") + " = " + r.pay.uPre + " ders × " + m(r.pOld) + " = " + fmtTL(r.pay.decAmt)),
+                                    r.pay.jan > 0 && React.createElement("div", { style: sub }, "Ocak'a sarkan: " + r.pay.jan + " ders × " + m(r.pNew) + " = " + fmtTL(r.pay.janAmt)),
+                                    r.pay.lo > 0.5 && React.createElement("div", { style: sub }, "Artan bakiye düşüldü: −" + fmtTL(r.pay.lo)))
+                                : (r.extra > 0
+                                    ? React.createElement("div", null, React.createElement("div", { style: { color: C.danger, fontWeight: 700 } }, "Ek borç: " + fmtTL(r.extra)),
+                                        React.createElement("div", { style: sub }, r.R + " ders × (" + m(r.pNew) + " − " + m(r.pOld) + ")"))
                                     : "—")));
                     })))),
         React.createElement("p", { className: "text-xs mt-2", style: { color: C.inkSoft } }, "Yeni kayıt ücretleri: Bateri (hobi) 8.000 ₺ · diğer bireysel hobi 7.300 ₺ · sertifika (bateri dahil) 8.000 ₺ · grup (hobi ve sertifika) 5.000 ₺; ders başı ücret = kayıt ücreti ÷ 4 (haftada 2 gün alan bireysel öğrencide kayıt ücreti iki katı, ÷ 8). Kategoriyi buradan veya öğrenci düzenleme ekranından değiştirebilirsiniz."));
