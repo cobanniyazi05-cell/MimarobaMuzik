@@ -424,7 +424,8 @@ function feeHistoryOf(st) {
 function studentFeeAt(st, date) {
     const h = feeHistoryOf(st);
     let f = h[0].fee;
-    h.forEach(e => { if (!e.date || !date || e.date <= date) f = e.fee; });
+    const dd = date || toISODate(new Date());   // tarih verilmezse bugünkü ücret (ileri tarihli yeni ücret henüz geçerli değil)
+    h.forEach(e => { if (!e.date || e.date <= dd) f = e.fee; });
     if (Number(f) > 0) return Number(f);
     return (st && st.courseType === "grup") ? UCRET_GRUP : UCRET_BIREYSEL;
 }
@@ -432,6 +433,7 @@ function studentPackageSizeAt(st, date) {
     const iki = st && st.weeklyDayIndex2 !== undefined && st.weeklyDayIndex2 !== null && st.weeklyDayIndex2 !== "";
     if (!iki) return ODEME_KREDI;
     const d = date || toISODate(new Date());
+    if (d >= TARIFF_CUTOFF && st.courseType !== "grup" && (st.feeHistory || []).some(e => e.manual && e.date === TARIFF_CUTOFF)) return ODEME_KREDI_CIFT;
     const thr = d >= TARIFF_CUTOFF ? 2 * tariffBase(st) : UCRET_BIREYSEL_CIFT;
     return studentFeeAt(st, date) >= thr ? ODEME_KREDI_CIFT : ODEME_KREDI;
 }
@@ -448,7 +450,7 @@ function computePurchases(st, payments, extra, opts) {
     let pool = Math.round((Number(st.carryMoney) || 0) * 100) / 100, credits = 0;
     const steps = [];
     // 1 Ocak 2027 tarife geçişi: o güne kalan hak 2 ve üzeriyse TL'ye çevrilip yeni ders başı ücrete bölünür, 1 ise eski fiyatla kalır
-    const useT = !!(st.feeHistory || []).find(e => e.auto && e.date === TARIFF_CUTOFF) && asOf >= TARIFF_CUTOFF;
+    const useT = !!(st.feeHistory || []).find(e => e.date === TARIFF_CUTOFF) && asOf >= TARIFF_CUTOFF;
     let applied = false, trans = null, oldHeld = 0;
     function applyT() {
         applied = true;
@@ -499,10 +501,12 @@ function studentBalanceTL(st, payments, credit) {
 function projectJanuary(st, payments, lessons) {
     const today = toISODate(new Date());
     const hist = feeHistoryOf(st).map(e => Object.assign({}, e));
-    const manual = hist.some(e => e.date && e.date >= TARIFF_CUTOFF && !e.auto);
-    const newFee = manual ? studentFeeAt(st, TARIFF_CUTOFF) : tariffFee(st);
-    const vh = hist.filter(e => !(e.auto && e.date === TARIFF_CUTOFF));
-    if (!manual) vh.push({ date: TARIFF_CUTOFF, fee: newFee, auto: true });
+    // Elle girilen 1 Ocak 2027 ücreti (düzenle ekranı → yeni ücret) varsa senaryo o tutar üzerinden kurulur; yoksa otomatik tarife
+    const ov = hist.find(e => e.date === TARIFF_CUTOFF && (e.manual || !e.auto));
+    const manual = hist.some(e => e.date && e.date > TARIFF_CUTOFF && !e.auto);   // ileri tarihli başka elle ücret: geçiş uygulanmaz
+    const newFee = ov ? Number(ov.fee) : tariffFee(st);
+    const vh = hist.filter(e => e.date !== TARIFF_CUTOFF);
+    if (!manual) vh.push({ date: TARIFF_CUTOFF, fee: newFee, auto: true, manual: !!ov });
     const v = Object.assign({}, st, { feeHistory: vh });
     const nProj = today < TARIFF_CUTOFF ? plannedLessonsUntil(st, lessons, today, addDays(TARIFF_CUTOFF, -1)) : 0;
     const adj = Number(st.creditAdjustment) || 0;
@@ -519,7 +523,7 @@ function projectJanuary(st, payments, lessons) {
     const oldRem = (cp.oldHeld && usedAfter === 0) ? 1 : 0;
     const balJan = round2(creditJan * pNew + cp.leftover - oldRem * (pNew - pOld));
     let rule;
-    if (manual) rule = "Elle yeni ücret girilmiş";
+    if (manual) rule = "İleri tarihli elle ücret var";
     else if (R >= 2) rule = R + " ders → yeni ücrete çevrildi";
     else if (R === 1) rule = "Tek ders eski fiyattan";
     else if (R === 0) rule = "Hak yok";
@@ -544,7 +548,7 @@ function projectJanuary(st, payments, lessons) {
     const single = !manual && R === 1;   // Ocak'a tek ders sarkıyorsa borçlu / alacaklı gösterilmez
     // Aidatsız dersi olan öğrencide bakiye = toplam borç (Aralık dersleri eski, Ocak'a sarkan dersler yeni ders başı ücretle)
     const balShow = (pay && pay.amount > 0) ? -pay.amount : (single ? 0 : balJan);
-    return { st, creditNow, balNow, nProj, R, extra, pay, single, balShow, rule, pOld, pNew, oldFee: studentFeeAt(st, addDays(TARIFF_CUTOFF, -1)), newFee, creditJan, balJan, };
+    return { st, manualFee: !!ov, creditNow, balNow, nProj, R, extra, pay, single, balShow, rule, pOld, pNew, oldFee: studentFeeAt(st, addDays(TARIFF_CUTOFF, -1)), newFee, creditJan, balJan, };
 }
 
 function legacyPaidCredits(studentId, payments) {
@@ -956,6 +960,7 @@ function App() {
                     n = Object.assign({}, n, { fee: nf, feeHistory: h.concat([{ date: TARIFF_CUTOFF, fee: nf, auto: true }]) });
                 }
             }
+            if (today >= TARIFF_CUTOFF && st.status === "aktif") { const fn = studentFeeAt(n); if (Number(n.fee) !== fn) n = Object.assign({}, n, { fee: fn }); }
             if (n !== st) changed = true;
             return n;
         });
@@ -1423,18 +1428,19 @@ function OgrencilerTab({ students, setStudents, teachers, payments, setPayments,
             if (nf > 0 && nf !== hist[hist.length - 1].fee) {
                 const nd = form.newFeeDate || toISODate(new Date());
                 const same = hist.findIndex((e, i) => i > 0 && e.date === nd);
-                if (same >= 0) hist[same].fee = nf; else hist.push({ date: nd, fee: nf });
+                const mk = nd === TARIFF_CUTOFF ? { manual: true, auto: true } : {};   // 1 Ocak 2027 için elle girilen ücret: Ocak Durum bu tutarla hesaplanır, otomatik tarife ezmez
+                if (same >= 0) Object.assign(hist[same], { fee: nf }, mk); else hist.push(Object.assign({ date: nd, fee: nf }, mk));
                 hist.sort((a, b) => (a.date || "").localeCompare(b.date || ""));
             }
             const normalized = Object.assign({}, form, {
-                id: editing, fee: hist[hist.length - 1].fee, feeHistory: hist.length > 1 ? hist : [], creditAdjustment: canAdjustCredit ? (Number(form.creditAdjustment) || 0) : (Number(original && original.creditAdjustment) || 0),
+                id: editing, fee: hist.filter(e => !e.date || e.date <= toISODate(new Date())).pop().fee, feeHistory: hist.length > 1 ? hist : [], creditAdjustment: canAdjustCredit ? (Number(form.creditAdjustment) || 0) : (Number(original && original.creditAdjustment) || 0),
                 firstLessonDate: normalizedFirstLesson,
                 leftDate: form.status === "ayrildi" ? (form.leftDate || toISODate(new Date())) : "",
             });
             delete normalized.newFee; delete normalized.newFeeDate;
             {   // Kategori / enstrüman / gün değişirse 1 Ocak tarifesi otomatik yeniden hesaplanır
-                const ai = hist.findIndex(e => e.auto && e.date === TARIFF_CUTOFF);
-                if (ai >= 0 && !(nf > 0)) { hist[ai].fee = tariffFee(normalized); normalized.fee = hist[hist.length - 1].fee; }
+                const ai = hist.findIndex(e => e.auto && !e.manual && e.date === TARIFF_CUTOFF);
+                if (ai >= 0 && !(nf > 0)) { hist[ai].fee = tariffFee(normalized); normalized.fee = hist.filter(e => !e.date || e.date <= toISODate(new Date())).pop().fee; }
             }
             if (original && original.status === "ayrildi" && normalized.status === "aktif") {
                 // Yeniden kayıt: eski borç/alacak aynı kayıtta kalır, ilk aidatta mahsup edilir
@@ -2414,8 +2420,8 @@ function OcakDurumTab({ students, setStudents, payments, lessons, teachers, role
             if (s.id !== id) return s;
             const n = Object.assign({}, s, { category: c });
             const h = feeHistoryOf(n).map(e => Object.assign({}, e));
-            const ai = h.findIndex(e => e.auto && e.date === TARIFF_CUTOFF);
-            if (ai >= 0) { h[ai].fee = tariffFee(n); n.feeHistory = h; n.fee = h[h.length - 1].fee; }
+            const ai = h.findIndex(e => e.auto && !e.manual && e.date === TARIFF_CUTOFF);
+            if (ai >= 0) { h[ai].fee = tariffFee(n); n.feeHistory = h; n.fee = studentFeeAt(n); }
             return n;
         }));
     }
@@ -2440,7 +2446,7 @@ function OcakDurumTab({ students, setStudents, payments, lessons, teachers, role
             React.createElement("div", { style: Object.assign(Object.assign({}, cardStyle), { overflowX: "auto" }) },
                 React.createElement("table", { className: "w-full", style: { fontSize: 12 } },
                     React.createElement("thead", null, React.createElement("tr", null,
-                        ["Öğrenci", "Kategori", "Kayıt Ücreti / Ders Başı (eski → yeni)", "Şu An (hak / bakiye)", "Aralıkta Kalan Ders", "Ocağa Sarkan Ders", "Geçiş Kuralı / 1 Ocak Yeni Hak", "1 Ocak Bakiye (toplam borç)", "Döküm / Ek Borç"].map((h, i) => React.createElement(Th, { key: i }, h)))),
+                        ["Öğrenci", "Kategori", "Kayıt Ücreti / Ders Başı (eski → yeni)", "Şu An (hak / bakiye)", "Aralıkta Kalan Ders", "Ocağa Sarkan Ders", "Geçiş Kuralı / 1 Ocak Yeni Hak", "Döküm / Toplam Borç / Ek Borç"].map((h, i) => React.createElement(Th, { key: i }, h)))),
                     React.createElement("tbody", null, shown.map(r => {
                         const s = r.st;
                         const hakTxt = (c) => c < 0 ? Math.abs(c) + " borçlu" : c + " ders";
@@ -2453,14 +2459,13 @@ function OcakDurumTab({ students, setStudents, payments, lessons, teachers, role
                                 ? React.createElement("select", { style: Object.assign({}, inputStyle, { padding: "4px 6px", width: 96 }), value: studentCategory(s), onChange: e => setCategory(s.id, e.target.value) },
                                     React.createElement("option", { value: "hobi" }, "Hobi"), React.createElement("option", { value: "sertifika" }, "Sertifika"))
                                 : React.createElement(Pill, { tone: studentCategory(s) === "sertifika" ? "accent" : "neutral" }, categoryLabel(s))),
-                            React.createElement(Td, { style: Object.assign({}, monoFont, nw) }, React.createElement("div", null, fmtTL(r.oldFee) + " → " + fmtTL(r.newFee)), React.createElement("div", { style: sub }, m(r.pOld) + " → " + m(r.pNew))),
+                            React.createElement(Td, { style: Object.assign({}, monoFont, nw) }, React.createElement("div", null, fmtTL(r.oldFee) + " → " + fmtTL(r.newFee)), React.createElement("div", { style: sub }, m(r.pOld) + " → " + m(r.pNew) + (r.manualFee ? " · elle girildi" : ""))),
                             React.createElement(Td, { style: nw }, React.createElement(Pill, { tone: r.creditNow < 0 ? "danger" : "success" }, hakTxt(r.creditNow)),
                                 React.createElement("div", { style: Object.assign({}, sub, monoFont, r.balNow < -0.5 ? { color: C.danger } : {}) }, r.balNow < -0.5 ? "-" + fmtTL(-r.balNow) : fmtTL(r.balNow))),
                             React.createElement(Td, null, r.nProj),
                             React.createElement(Td, { style: nw }, React.createElement(Pill, { tone: r.R < 0 ? "danger" : (r.R >= 2 ? "success" : "warning") }, hakTxt(r.R))),
                             React.createElement(Td, null, React.createElement("div", { style: { fontSize: 11 } }, r.rule),
                                 React.createElement("div", { style: { marginTop: 3 } }, r.single ? React.createElement(Pill, { tone: "warning" }, "1 ders (eski fiyat)") : React.createElement(Pill, { tone: r.creditJan < 0 ? "danger" : "success" }, hakTxt(r.creditJan)))),
-                            React.createElement(Td, { style: Object.assign({}, monoFont, nw, { fontWeight: 700 }) }, r.balShow < -0.5 ? React.createElement("span", { style: { color: C.danger } }, "Borç " + fmtTL(-r.balShow)) : (r.balShow > 0.5 ? React.createElement("span", { style: { color: C.success } }, "Alacak " + fmtTL(r.balShow)) : "—")),
                             React.createElement(Td, { style: { minWidth: 190 } }, r.pay && r.pay.amount > 0
                                 ? React.createElement("div", null, React.createElement("div", { style: { color: C.danger, fontWeight: 700 } }, "Toplam borç: " + fmtTL(r.pay.amount)),
                                     React.createElement("div", { style: sub }, "Aralık: " + (r.pay.dTaught > 0 ? r.pay.dTaught + " borçlu" + (r.pay.dPlan > 0 ? " + " : "") : "") + (r.pay.dPlan > 0 ? r.pay.dPlan + " planlı" : "") + " = " + r.pay.uPre + " ders × " + m(r.pOld) + " = " + fmtTL(r.pay.decAmt)),
