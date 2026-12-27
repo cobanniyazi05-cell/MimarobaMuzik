@@ -1935,6 +1935,14 @@ function DersTakvimiTab({ availability, lessons, setLessons, students, ensureWee
     }
     const LOCK_MSG = "Bu ders, hakedişi ödenmiş bir haftaya (veya öncesine) ait. Değişiklik yapma yetkisi sadece Kurs Sahibindedir.";
 
+    // Öğretmen yalnızca içinde bulunduğu haftanın derslerini işaretleyebilir (yapıldı / mazeretli / mazeretsiz); Cumartesi gününden itibaren önündeki Pazartesi–Pazar haftasını da işaretleyebilir.
+    const nowDow = new Date().getDay();   // 0 = Pazar, 6 = Cumartesi
+    const maxMarkWeek = (nowDow === 6 || nowDow === 0) ? shiftWeekKey(currentWeekKey(), 1) : currentWeekKey();
+    const teacherView = !!onlyTeacherId && !isOwner;
+    function tooEarlyFor(l) { return !!(teacherView && l && lessonWeekOf(l) > maxMarkWeek); }
+    function earlyMsg(l) { return "Bu ders " + weekRangeLabel(lessonWeekOf(l)) + " haftasına ait. Öğretmenler dersleri en erken, dersin haftasından önceki Cumartesi günü (" + fmtDateTR(addDays(lessonWeekOf(l), -2)) + ") işaretleyebilir."; }
+    const OWNER_ONLY_MSG = "Bir ders işaretlendikten sonra geri alma ve silme yetkisi sadece Kurucudadır.";
+
     function resetPayoutIfPaid(teacherId, wKey) {
         if (!payouts || !setPayouts) return;
         const rec = payouts.find(p => p.teacherId === teacherId && p.weekKey === wKey && p.paid);
@@ -2006,6 +2014,8 @@ function DersTakvimiTab({ availability, lessons, setLessons, students, ensureWee
     }
 
     function setStatus(lessonId, status) {
+        const lsn0 = lessons.find(l => l.id === lessonId);
+        if (lsn0 && tooEarlyFor(lsn0)) { alert(earlyMsg(lsn0)); return; }
         if (status === "pas" && !canMarkPas) { setShowPasWarning(true); return; }
         if (status === "pas") {
             const po = lessons.find(l => l.id === lessonId);
@@ -2029,6 +2039,7 @@ function DersTakvimiTab({ availability, lessons, setLessons, students, ensureWee
     }
 
     function undoStatus(l) {
+        if (!isOwner) { alert(OWNER_ONLY_MSG); return; }
         const linked = l.status === "mazeretli" ? lessons.filter(x => x.linkedTo === l.id) : [];
         if (isPaidLocked(l) || linked.some(isPaidLocked)) { alert(LOCK_MSG); return; }
         const weeksToReset = new Set();
@@ -2044,6 +2055,7 @@ function DersTakvimiTab({ availability, lessons, setLessons, students, ensureWee
     }
 
     function removeLesson(l) {
+        if (!isOwner) { alert(OWNER_ONLY_MSG); return; }
         if (isPaidLocked(l)) { alert(LOCK_MSG); return; }
         if (confirm(fmtDateTR(l.date) + " tarihli bu ders kaydını silmek istediğinize emin misiniz?")) {
             setLessons(lessons.filter(x => x.id !== l.id));
@@ -2061,6 +2073,7 @@ function DersTakvimiTab({ availability, lessons, setLessons, students, ensureWee
         if (telafiMaxDate && telafiDate > telafiMaxDate) { alert("Telafi tarihi 6 gün içinde seçilmelidir."); return; }
         const orig = lessons.find(l => l.id === telafiFor);
         if (!orig) return;
+        if (tooEarlyFor(orig)) { alert(earlyMsg(orig)); return; }
         if (isPaidLocked(orig)) { alert(LOCK_MSG); return; }
         if (telafiQuotaBlocks(orig)) return;
         telafiBusyRef.current = true;
@@ -2141,15 +2154,16 @@ function DersTakvimiTab({ availability, lessons, setLessons, students, ensureWee
                             React.createElement("div", { className: "flex gap-1 justify-end flex-wrap", title: "Bu dersin yoklaması, telafi tarihi olan " + fmtDateTR(last.date) + " günü işaretlenecek." },
                                 ["Yapıldı", "Mazeretli", "Mazeretsiz", "Pas"].map(lb => React.createElement("button", { key: lb, disabled: true, style: Object.assign({}, btnStyle("ghost"), { opacity: 0.4, cursor: "not-allowed" }) }, lb))),
                             React.createElement(Pill, { tone: "warning" }, "Telafi " + fmtDateTR(last.date) + " tarihinde; yoklama o hafta işaretlenecek"),
-                            (parent && !isPaidLocked(parent)) ? React.createElement("button", { style: btnStyle("ghost"), onClick: () => undoStatus(parent) }, "Mazereti İptal Et") : null) : isPaidLocked(last) ? React.createElement("span", { title: LOCK_MSG }, React.createElement(Pill, { tone: "neutral" }, "🔒 Hakediş ödendi")) : last.status === "bekliyor" ? (React.createElement("div", { className: "flex gap-1 justify-end flex-wrap" },
-                            React.createElement("button", { style: btnStyle("primary"), onClick: () => setStatus(last.id, "yapildi") }, "Yapıldı"),
-                            React.createElement("button", { style: btnStyle("accent"), onClick: () => setStatus(last.id, "mazeretli") }, "Mazeretli"),
-                            React.createElement("button", { style: btnStyle("danger"), onClick: () => setStatus(last.id, "mazeretsiz") }, "Mazeretsiz"),
-                            (!last.isTelafi || isOwner) && React.createElement("button", { style: btnStyle("warning"), onClick: () => setStatus(last.id, "pas") }, "Pas"),
-                            parent && !isPaidLocked(parent) && React.createElement("button", { style: btnStyle("ghost"), onClick: () => undoStatus(parent) }, "Mazereti İptal Et"),
-                            canMarkPas && React.createElement("button", { style: btnStyle("ghost"), onClick: () => removeLesson(last) }, "Sil"),
+                            (isOwner && parent && !isPaidLocked(parent)) ? React.createElement("button", { style: btnStyle("ghost"), onClick: () => undoStatus(parent) }, "Mazereti İptal Et") : null) : isPaidLocked(last) ? React.createElement("span", { title: LOCK_MSG }, React.createElement(Pill, { tone: "neutral" }, "🔒 Hakediş ödendi")) : last.status === "bekliyor" ? (React.createElement("div", { className: "flex gap-1 justify-end flex-wrap" },
+                            ...(tooEarlyFor(last) ? [React.createElement("span", { key: "erken", title: earlyMsg(last) }, React.createElement(Pill, { tone: "neutral" }, "İşaretleme " + fmtDateTR(addDays(lessonWeekOf(last), -2)) + " Cumartesi gününden itibaren"))] : [
+                                React.createElement("button", { key: "b1", style: btnStyle("primary"), onClick: () => setStatus(last.id, "yapildi") }, "Yapıldı"),
+                                React.createElement("button", { key: "b2", style: btnStyle("accent"), onClick: () => setStatus(last.id, "mazeretli") }, "Mazeretli"),
+                                React.createElement("button", { key: "b3", style: btnStyle("danger"), onClick: () => setStatus(last.id, "mazeretsiz") }, "Mazeretsiz"),
+                                ((!last.isTelafi || isOwner) && React.createElement("button", { key: "b4", style: btnStyle("warning"), onClick: () => setStatus(last.id, "pas") }, "Pas"))]),
+                            isOwner && parent && !isPaidLocked(parent) && React.createElement("button", { style: btnStyle("ghost"), onClick: () => undoStatus(parent) }, "Mazereti İptal Et"),
+                            isOwner && React.createElement("button", { style: btnStyle("ghost"), onClick: () => removeLesson(last) }, "Sil"),
                             React.createElement(WaButton, { phone: st.phone, label: "Hatırlat", message: dersHatirlatMsg(st, last, lessonTimeOf(last, st, byId)) }),
-                            (!last.reminder ? React.createElement("button", { style: btnStyle("ghost"), onClick: () => markReminder(last) }, "✔ Hatırlatıldı İşaretle") : ((actor && actor.role !== "ogretmen") ? React.createElement("button", { style: btnStyle("ghost"), onClick: () => clearReminder(last) }, "Hatırlatmayı Kaldır") : null)))) : (React.createElement("button", { style: btnStyle("ghost"), onClick: () => undoStatus(last) }, "Geri Al")))));
+                            (!last.reminder ? React.createElement("button", { style: btnStyle("ghost"), onClick: () => markReminder(last) }, "✔ Hatırlatıldı İşaretle") : ((actor && actor.role !== "ogretmen") ? React.createElement("button", { style: btnStyle("ghost"), onClick: () => clearReminder(last) }, "Hatırlatmayı Kaldır") : null)))) : (isOwner ? React.createElement("button", { style: btnStyle("ghost"), onClick: () => undoStatus(last) }, "Geri Al") : React.createElement("span", { className: "text-xs", style: { color: C.inkSoft }, title: OWNER_ONLY_MSG }, "Değişiklik: kurucu")))));
                 }))))),
 
         telafiFor && (React.createElement(Modal, { title: "Telafi Dersi Planla", onClose: () => { setTelafiFor(null); setTelafiOrigDate(null); } },
