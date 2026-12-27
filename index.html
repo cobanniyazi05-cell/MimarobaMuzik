@@ -247,7 +247,8 @@ const MAZERETSIZ_HATIRLATMASIZ_ORAN = 1 / 3;     // Hatırlatma yapılmadıysa /
 const MAZERETSIZ_KURAL_BASLANGIC = "2026-12-07"; // Bu tarihten (dahil) itibaren geçen derslerde yeni mazeretsiz hakediş kuralı geçerli
 const MEMUR_ADI = "Esma KIRTAY";
 const HATIRLATMA_ON_SAAT = 12;                   // Hatırlatma, ders saatinden en az bu kadar saat önce işaretlenmiş olmalı
-const SERDAR_UCAR_BIREYSEL_SAAT = 800;           // Sadece Serdar Uçar: ders başı ücret
+const SERDAR_UCAR_BIREYSEL_SAAT = 800;           // Sadece Serdar Uçar: ders başı ücret (SERDAR_UCAR_UCRET_BITIS tarihine kadar)
+const SERDAR_UCAR_UCRET_BITIS = "2026-12-27";    // Bu tarihten (dahil) itibaren Serdar Uçar da diğer öğretmenlerle aynı ders başı ücreti alır (650 ₺)
 const DERS_SAATLERI = (() => { const a = []; for (let h = 8; h <= 21; h++) { a.push(String(h).padStart(2, "0") + ":00"); a.push(String(h).padStart(2, "0") + ":30"); } return a; })();
 const OGRETMEN_GRUP_OGRENCI = 450;
 const C = {
@@ -387,7 +388,7 @@ function categoryLabel(st) { return studentCategory(st) === "sertifika" ? "Serti
 function tariffBase(st) {
     if (st && st.courseType === "grup") return 5000;
     if (studentCategory(st) === "sertifika") return 8000;
-    return /bateri/i.test((st && st.instrument) || "") ? 8000 : 7300;
+    return 7300;
 }
 function tariffFee(st) {
     const iki = st && isSetDay(st.weeklyDayIndex2) && st.courseType !== "grup";
@@ -989,6 +990,13 @@ function App() {
         if (changed) setStudents(next);
     }, [allLoaded, auth, students, todayKey]);
 
+    // Ayrıldı işaretlenen (veya silinen) öğretmenin açık oturumu kapatılır; giriş hakkı kalmaz
+    useEffect(() => {
+        if (!allLoaded || !auth || auth.mode !== "teacher") return;
+        const t = staff.find(x => x.id === auth.teacherId);
+        if (!t || t.status === "ayrildi") { logout(); alert("Öğretmen girişiniz kapatılmıştır. Bilgi için kurs yönetimiyle görüşün."); }
+    }, [allLoaded, auth, staff]);
+
     // Ders günü değişikliği kaynaklı fazla dersleri temizler (geçmiş / değişikliğin yapıldığı hafta). Eski sürümle açık kalmış bir cihaz bu dersleri geri yazarsa tekrar silinir.
     const latestRef = useRef({});
     latestRef.current = { students, lessons, setStudents, setLessons };
@@ -1247,6 +1255,33 @@ function PersonelTab({ staff, setStaff, students, setStudents, lessons, setLesso
     const [devretFrom, setDevretFrom] = useState(null);
     const [devretTo, setDevretTo] = useState("");
     const [devretSel, setDevretSel] = useState([]);
+    const [leaveFor, setLeaveFor] = useState(null);       // ayrılan öğretmen (dağıtım penceresi)
+    const [leaveAssign, setLeaveAssign] = useState({});   // öğrenciId -> yeni öğretmenId ("" = boşta kalsın)
+    const [idleAssign, setIdleAssign] = useState({});     // boşta kalan öğrenciId -> seçilen öğretmenId
+    const activeTeachersList = staff.filter(t => t.role === "ogretmen" && t.status !== "ayrildi");
+    const idleStudents = (students || []).filter(st => st.status === "aktif" && st.teacherId && (() => { const t = staff.find(x => x.id === st.teacherId); return !t || t.status === "ayrildi"; })());
+    function teacherLabel(t) { return t.name + ((t.instruments || []).length ? " (" + t.instruments.join(", ") + ")" : ""); }
+    function assignIdle(st) {
+        const to = idleAssign[st.id];
+        if (!to) { alert("Önce öğrenciyi alacak öğretmeni seçin."); return; }
+        const today = toISODate(new Date());
+        setStudents(students.map(x => x.id === st.id ? Object.assign(Object.assign({}, x), { teacherId: to, teacherSince: today }) : x));
+        setIdleAssign(a => { const n = Object.assign({}, a); delete n[st.id]; return n; });
+    }
+    function confirmLeave() {
+        const s = leaveFor; if (!s) return;
+        const today = toISODate(new Date());
+        const act = (students || []).filter(st => st.teacherId === s.id && st.status === "aktif");
+        const assigned = {};
+        act.forEach(st => { if (leaveAssign[st.id]) assigned[st.id] = leaveAssign[st.id]; });
+        const idle = act.filter(st => !assigned[st.id]).length;
+        setStaff(staff.map(x => x.id === s.id ? Object.assign(Object.assign({}, x), { status: "ayrildi", leftDate: today }) : x));
+        if (Object.keys(assigned).length) setStudents(students.map(st => assigned[st.id] ? Object.assign(Object.assign({}, st), { teacherId: assigned[st.id], teacherSince: today }) : st));
+        setLessons((lessons || []).filter(l => !(l.teacherId === s.id && l.status === "bekliyor" && l.date >= today && !assigned[l.studentId]))
+            .map(l => (l.teacherId === s.id && l.status === "bekliyor" && l.date >= today && assigned[l.studentId]) ? Object.assign(Object.assign({}, l), { teacherId: assigned[l.studentId] }) : l));
+        setLeaveFor(null);
+        alert(s.name + " ayrıldı olarak işaretlendi; giriş hakkı kapatıldı." + (Object.keys(assigned).length ? "\n" + Object.keys(assigned).length + " öğrenci yeni öğretmenlerine aktarıldı." : "") + (idle ? "\n" + idle + " öğrenci boşta kaldı; Personel sekmesinin üstündeki listeden başka bir öğretmene atayabilirsiniz." : ""));
+    }
     function openDevret(t) {
         setDevretFrom(t);
         setDevretTo("");
@@ -1275,6 +1310,12 @@ function PersonelTab({ staff, setStaff, students, setStudents, lessons, setLesso
     function markTeacherLeft(s) {
         const today = toISODate(new Date());
         const activeCount = (students || []).filter(st => st.teacherId === s.id && st.status === "aktif").length;
+        if (activeCount > 0) {
+            // Öğrencileri olan öğretmen: önce öğrencilerin hangi öğretmene aktarılacağı sorulur
+            setLeaveAssign({});
+            setLeaveFor(s);
+            return;
+        }
         const pending = (lessons || []).filter(l => l.teacherId === s.id && l.status === "bekliyor" && l.date >= today).length;
         const msg = s.name + " ayrıldı olarak işaretlenecek.\n\n" +
             "• Bugünden itibaren bekleyen " + pending + " ders planlamadan silinecek.\n" +
@@ -1296,6 +1337,24 @@ function PersonelTab({ staff, setStaff, students, setStudents, lessons, setLesso
     const roleTone = { sahip: "accent", mudur: "primary", memur: "info", ogretmen: "success" };
     return (React.createElement("div", null,
         React.createElement(SectionTitle, { eyebrow: "Kadro", title: "Personel", action: React.createElement("button", { style: btnStyle("primary"), onClick: openNew }, "+ Yeni Kişi") }),
+        idleStudents.length > 0 && React.createElement("div", { style: Object.assign(Object.assign({}, cardStyle), { padding: 14, marginBottom: 16, border: "1px solid " + C.danger }) },
+            React.createElement("div", { className: "text-sm mb-1", style: { fontWeight: 700, color: C.danger } }, "Öğretmeni olmayan (boşta kalan) öğrenciler — " + idleStudents.length),
+            React.createElement("p", { className: "text-xs mb-2", style: { color: C.inkSoft } }, "Bu öğrenciler ders takviminde görünmez ve ders oluşturulmaz. Bir öğretmen seçip “Ata”ya basınca ders takvimine o öğretmenle girerler; kalan ders hakları ve borçları aynen korunur."),
+            idleStudents.map(st => {
+                const c = studentCredit ? studentCredit(st.id) : 0;
+                const prev = (staff.find(x => x.id === st.teacherId) || {}).name;
+                const chosen = activeTeachersList.find(t => t.id === idleAssign[st.id]);
+                const mismatch = chosen && st.instrument && !(chosen.instruments || []).includes(st.instrument);
+                return React.createElement("div", { key: st.id, className: "flex items-center gap-2 flex-wrap text-sm", style: { padding: "6px 0", borderBottom: "1px solid " + C.line } },
+                    React.createElement("span", { className: "font-medium", style: { minWidth: 150 } }, st.name),
+                    React.createElement("span", { className: "text-xs", style: { color: C.inkSoft } }, (st.instrument || "") + (prev ? " · eski öğretmen: " + prev : "")),
+                    React.createElement("span", { className: "text-xs font-semibold", style: { color: c < 0 ? C.danger : C.success } }, c < 0 ? (-c) + " ders borçlu" : c + " ders hakkı"),
+                    React.createElement("select", { style: Object.assign({}, inputStyle, { maxWidth: 240, marginLeft: "auto" }), value: idleAssign[st.id] || "", onChange: e => { const v = e.target.value; setIdleAssign(a => Object.assign({}, a, { [st.id]: v })); } },
+                        React.createElement("option", { value: "" }, "Öğretmen seçin…"),
+                        activeTeachersList.map(t => React.createElement("option", { key: t.id, value: t.id }, teacherLabel(t)))),
+                    mismatch && React.createElement("span", { className: "text-xs", style: { color: C.danger } }, "⚠ enstrüman uyumsuz"),
+                    React.createElement("button", { style: btnStyle("primary"), onClick: () => assignIdle(st) }, "Ata"));
+            })),
         staff.length === 0 ? React.createElement(EmptyState, { text: "Henüz personel eklenmedi." }) : (React.createElement("div", { style: Object.assign(Object.assign({}, cardStyle), { overflowX: "auto" }) },
             React.createElement("table", { className: "w-full" },
                 React.createElement("thead", null,
@@ -1330,6 +1389,30 @@ function PersonelTab({ staff, setStaff, students, setStudents, lessons, setLesso
                         React.createElement(Td, null, "—"),
                         React.createElement(Td, null, React.createElement("span", { className: "text-xs", style: { color: C.inkSoft } }, "Memur Girişi (şifre ile)")),
                         React.createElement(Td, { className: "text-right text-xs", style: { color: C.inkSoft } }, React.createElement("button", { style: btnStyle("ghost"), onClick: () => { setForm({ role: "memur", name: MEMUR_ADI, phone: "", instruments: [], pin: "" }); setEditing(null); setShowForm(true); } }, "Bilgilerini Gir")))]))))),
+        leaveFor && (React.createElement(Modal, { title: leaveFor.name + " — Ayrıldı: öğrencileri dağıt", wide: true, onClose: () => setLeaveFor(null) },
+            React.createElement("div", { className: "space-y-3" },
+                React.createElement("p", { className: "text-xs", style: { color: C.inkSoft } }, "Bu öğretmenin aktif öğrencilerinin hangi öğretmene geçeceğini seçin. Seçtikleriniz bugünden itibaren yeni öğretmenin ders takviminde görünür; kalan ders hakları ve borçlar aynen korunur. “Boşta bırak” dediğiniz öğrenciler ders takviminden kalkar ve daha sonra Personel sekmesinin üstündeki listeden bir öğretmene atanabilir. Ayrılan öğretmenin giriş hakkı kapatılır, geçmiş dersleri ve hakedişi korunur."),
+                (students || []).filter(st => st.teacherId === leaveFor.id && st.status === "aktif").map(st => {
+                    const c = studentCredit ? studentCredit(st.id) : 0;
+                    const chosen = activeTeachersList.find(t => t.id === leaveAssign[st.id]);
+                    const mismatch = chosen && st.instrument && !(chosen.instruments || []).includes(st.instrument);
+                    return React.createElement("div", { key: st.id, className: "flex items-center gap-2 flex-wrap text-sm", style: { padding: "6px 0", borderBottom: "1px solid " + C.line } },
+                        React.createElement("span", { className: "font-medium", style: { minWidth: 150 } }, st.name),
+                        React.createElement("span", { className: "text-xs", style: { color: C.inkSoft } }, st.instrument || ""),
+                        React.createElement("span", { className: "text-xs font-semibold", style: { color: c < 0 ? C.danger : C.success } }, c < 0 ? (-c) + " ders borçlu" : c + " ders hakkı"),
+                        React.createElement("select", { style: Object.assign({}, inputStyle, { maxWidth: 260, marginLeft: "auto" }), value: leaveAssign[st.id] || "", onChange: e => { const v = e.target.value; setLeaveAssign(a => Object.assign({}, a, { [st.id]: v })); } },
+                            React.createElement("option", { value: "" }, "Boşta bırak (sonra atanacak)"),
+                            activeTeachersList.filter(t => t.id !== leaveFor.id).map(t => React.createElement("option", { key: t.id, value: t.id }, teacherLabel(t)))),
+                        mismatch && React.createElement("span", { className: "text-xs", style: { color: C.danger } }, "⚠ enstrüman uyumsuz"));
+                }),
+                React.createElement("div", { className: "flex items-center gap-2 flex-wrap" },
+                    React.createElement("span", { className: "text-xs", style: { color: C.inkSoft } }, "Hepsini şuna ata:"),
+                    React.createElement("select", { style: Object.assign({}, inputStyle, { maxWidth: 260 }), value: "", onChange: e => { const v = e.target.value; if (!v) return; const m = {}; (students || []).filter(st => st.teacherId === leaveFor.id && st.status === "aktif").forEach(st => { m[st.id] = v; }); setLeaveAssign(m); } },
+                        React.createElement("option", { value: "" }, "Toplu seç…"),
+                        activeTeachersList.filter(t => t.id !== leaveFor.id).map(t => React.createElement("option", { key: t.id, value: t.id }, teacherLabel(t))))),
+                React.createElement("div", { className: "flex justify-end gap-2 pt-2" },
+                    React.createElement("button", { style: btnStyle("ghost"), onClick: () => setLeaveFor(null) }, "Vazgeç"),
+                    React.createElement("button", { style: btnStyle("warning"), onClick: confirmLeave }, "Ayrıldı olarak işaretle"))))),
         devretFrom && (React.createElement(Modal, { title: devretFrom.name + " — Öğrencileri Devret", onClose: () => setDevretFrom(null) },
             React.createElement("div", { className: "space-y-3" },
                 React.createElement("p", { className: "text-xs", style: { color: C.inkSoft } }, "Seçilen öğrenciler yeni öğretmene, ödedikleri aidata göre kalan ders hakları ve varsa borçlu oldukları derslerle birlikte aynen devredilir. Geçmiş dersler eski öğretmende kalır."),
@@ -1565,6 +1648,7 @@ function OgrencilerTab({ students, setStudents, teachers, payments, setPayments,
     }
 
     function removeStudent(id) {
+        if (role !== "kurucu") { alert("Öğrenci kaydını yalnızca kurucu silebilir. Bunun yerine öğrenciyi 'Ayrıldı' olarak işaretleyebilirsiniz."); return; }
         if (confirm("Bu öğrenci kaydını tamamen silmek istediğinize emin misiniz? Bu işlem geri alınamaz; öğrenciye ait ödeme ve ders kayıtları da silinecektir.")) {
             setStudents(students.filter(s => s.id !== id));
             setPayments(payments.filter(p => p.studentId !== id));
@@ -1572,7 +1656,7 @@ function OgrencilerTab({ students, setStudents, teachers, payments, setPayments,
         }
     }
 
-    const teacherName = (id) => (teachers.find(s => s.id === id) || {}).name || "—";
+    const teacherName = (id) => { const t = teachers.find(s => s.id === id); return t ? (t.name + (t.status === "ayrildi" ? " (ayrıldı — boşta)" : "")) : "—"; };
 
     const filtered = students
         .filter(s => filter === "tumu" ? true : s.status === filter)
@@ -1625,7 +1709,7 @@ function OgrencilerTab({ students, setStudents, teachers, payments, setPayments,
                             React.createElement(Td, { style: monoFont }, fmtTL(s.fee)),
                             React.createElement(Td, { className: "text-right whitespace-nowrap" },
                                 React.createElement("button", { style: Object.assign(Object.assign({}, btnStyle("ghost")), { marginRight: 4 }), onClick: () => openEdit(s) }, "Düzenle"),
-                                React.createElement("button", { style: btnStyle("danger"), onClick: () => removeStudent(s.id) }, "Sil"))));
+                                role === "kurucu" && React.createElement("button", { style: btnStyle("danger"), onClick: () => removeStudent(s.id) }, "Sil"))));
                     }
                     return (React.createElement("tr", { key: s.id },
                         React.createElement(Td, { className: "font-semibold", style: { color: C.primary } }, teacherName(s.teacherId)),
@@ -1644,7 +1728,7 @@ function OgrencilerTab({ students, setStudents, teachers, payments, setPayments,
                             React.createElement("button", { style: Object.assign(Object.assign({}, btnStyle("ghost")), { marginRight: 4 }), onClick: () => openEdit(s) }, "Düzenle"),
                             credit <= 1 && React.createElement(WaButton, { phone: s.phone, label: "Aidat Hatırlat", message: aidatHatirlatMsg(s.name, credit) }),
                             s.status === "aktif" && React.createElement("button", { style: Object.assign(Object.assign({}, btnStyle("danger")), { marginRight: 4 }), onClick: () => markLeft(s.id) }, "Ayrıldı"),
-                            React.createElement("button", { style: btnStyle("danger"), onClick: () => removeStudent(s.id) }, "Sil"))));
+                            role === "kurucu" && React.createElement("button", { style: btnStyle("danger"), onClick: () => removeStudent(s.id) }, "Sil"))));
                 }))))),
         showForm && (React.createElement(Modal, { title: editing ? "Öğrenci Kaydını Düzenle" : "Yeni Öğrenci Kaydı", wide: true, onClose: () => setShowForm(false) },
             rejoinInfo && React.createElement("div", { className: "mb-3 text-sm", style: { background: C.dangerBg, color: C.danger, borderRadius: 10, padding: "10px 12px", fontWeight: 600 } },
@@ -2516,7 +2600,7 @@ function OcakDurumTab({ students, setStudents, payments, lessons, teachers, role
                                 li("Eski → yeni ders başı", m(r.pOld) + " → " + m(r.pNew) + "  (yeni kayıt ücreti " + fmtTL(r.newFee) + ")"),
                                 li("Artan para", fmtTL(r.pool)))));
                     })))),
-        React.createElement("p", { className: "text-xs mt-2", style: { color: C.inkSoft } }, "Yeni kayıt ücretleri: Bateri (hobi) 8.000 ₺ · diğer bireysel hobi 7.300 ₺ · sertifika (bateri dahil) 8.000 ₺ · grup (hobi ve sertifika) 5.000 ₺; ders başı ücret = kayıt ücreti ÷ 4 (haftada 2 gün alan bireysel öğrencide kayıt ücreti iki katı, ÷ 8). Bir öğrenci için düzenle ekranından 1 Ocak 2027 tarihli “Yeni ücret” girerseniz hesap o tutarla yapılır."));
+        React.createElement("p", { className: "text-xs mt-2", style: { color: C.inkSoft } }, "Yeni kayıt ücretleri: Bireysel hobi (bateri dahil) 7.300 ₺ · bireysel sertifika (bateri dahil) 8.000 ₺ · grup (hobi ve sertifika) 5.000 ₺; ders başı ücret = kayıt ücreti ÷ 4 (haftada 2 gün alan bireysel öğrencide kayıt ücreti iki katı, ÷ 8). Bir öğrenci için düzenle ekranından 1 Ocak 2027 tarihli “Yeni ücret” girerseniz hesap o tutarla yapılır."));
 }
 
 // Ders günü değişikliğinde geçmiş haftalara yanlışlıkla eklenen (hiç işaretlenmemiş) ders günlerini bulur
@@ -2603,12 +2687,13 @@ function isSerdarUcar(teacherName) {
     const n = (teacherName || "").trim().toLocaleLowerCase("tr");
     return n.includes("serdar") && (n.includes("uçar") || n.includes("ucar"));
 }
-// Öğretmen ders başı hakediş: 1 Ocak 2027'den itibaren bireysel 900 ₺ (Serdar Uçar 1.000 ₺), grup 600 ₺
+// Öğretmen ders başı hakediş: 1 Ocak 2027'den itibaren bireysel 900 ₺ (bateri öğretmeni dahil), grup 600 ₺.
+// 27 Aralık 2026'dan önce: bireysel 650 ₺; Serdar Uçar 2 Kasım – 26 Aralık 2026 arasında 800 ₺, 27 Aralık 2026'dan itibaren 650 ₺.
 function teacherLessonRate(st, serdar, date) {
     const grup = !!(st && st.courseType === "grup");
-    if (date >= TARIFF_CUTOFF) return grup ? 600 : (serdar ? 1000 : 900);
+    if (date >= TARIFF_CUTOFF) return grup ? 600 : 900;
     if (grup) return OGRETMEN_GRUP_OGRENCI;
-    return (serdar && date >= YENI_UCRET_BASLANGIC) ? SERDAR_UCAR_BIREYSEL_SAAT : OGRETMEN_BIREYSEL_SAAT;
+    return (serdar && date >= YENI_UCRET_BASLANGIC && date < SERDAR_UCAR_UCRET_BITIS) ? SERDAR_UCAR_BIREYSEL_SAAT : OGRETMEN_BIREYSEL_SAAT;
 }
 function computeTeacherWeek(lessons, students, teacherId, weekKey, teacherName) {
     const weekLessons = lessons.filter(l => l.teacherId === teacherId && (l.weekKey === weekKey || (l.isTelafi && weekKeyOf(fromISODate(l.date)) === weekKey)))
