@@ -2864,7 +2864,12 @@ function buildHakedisRowChains(rows, allTeacherLessons) {
 function HakedisTab({ lessons, students, teachers, payouts, setPayouts, ensureWeekLessons, onlyTeacherId, canUnmark }) {
     const [weekKey, setWeekKey] = useState(currentWeekKey());
     useEffect(() => { if (ensureWeekLessons && weekKey >= currentWeekKey()) ensureWeekLessons(weekKey); }, [weekKey, ensureWeekLessons]);
-    const list = onlyTeacherId ? teachers.filter(t => t.id === onlyTeacherId) : teachers;
+    const list = onlyTeacherId ? teachers.filter(t => t.id === onlyTeacherId) : teachers.filter(t => {
+        if (t.status !== "ayrildi") return true;
+        // Ayrılan öğretmen: ayrıldığı haftaya kadar görünür, sonraki haftalarda görünmez (ayrılış tarihi yoksa o haftada dersi varsa görünür)
+        if (t.leftDate) return weekKey <= weekKeyOf(fromISODate(t.leftDate));
+        return lessons.some(l => l.teacherId === t.id && l.weekKey === weekKey);
+    });
 
     function markPaidWithMethod(teacherId, total, method) {
         const existing = payouts.find(p => p.teacherId === teacherId && p.weekKey === weekKey);
