@@ -1001,8 +1001,11 @@ function App() {
     }, []);
     useEffect(() => {
         if (!allLoaded || !auth) return;
-        ensureWeekLessons([todayKey, shiftWeekKey(todayKey, 1)]);   // bu hafta + gelecek hafta: öğretmen/hakediş ekranlarında da eksiksiz görünür
-    }, [allLoaded, auth, todayKey, ensureWeekLessons]);
+        // bu hafta + gelecek hafta + daha önce oluşturulmuş tüm ileri haftalar: sonradan kaydolan / programı değişen öğrenciler eksik kalmasın
+        const wks = new Set([todayKey, shiftWeekKey(todayKey, 1)]);
+        lessons.forEach(l => { if (!l.isTelafi && l.weekKey && l.weekKey > todayKey) wks.add(l.weekKey); });
+        ensureWeekLessons(Array.from(wks).sort());
+    }, [allLoaded, auth, todayKey, ensureWeekLessons, lessons]);
 
     // Kategori (hobi/sertifika) ataması ve 1 Ocak 2027 tarife geçişi: yönetici girişlerinde otomatik uygulanır
     useEffect(() => {
@@ -1129,7 +1132,7 @@ function App() {
             tab === "ogrenciler" && React.createElement(OgrencilerTab, { students, setStudents, teachers, payments, setPayments, studentCredit, lessons, setLessons, role }),
             tab === "dersler" && React.createElement(DersTakvimiTab, { availability, lessons, setLessons, students, ensureWeekLessons, teacherById, studentById, canMarkPas: true, isOwner: role === "kurucu", payouts, setPayouts, payments, actor }),
             tab === "odemeler" && React.createElement(OdemelerTab, { students, payments, setPayments, studentCredit, staff, role, lessons }),
-            tab === "hakedis" && React.createElement(HakedisTab, { lessons, students, teachers, payouts, setPayouts, canUnmark: role === "kurucu" }),
+            tab === "hakedis" && React.createElement(HakedisTab, { lessons, students, teachers, payouts, setPayouts, ensureWeekLessons, canUnmark: role === "kurucu" }),
             tab === "giderler" && !auth.memur && React.createElement(GiderlerTab, { expenses, setExpenses, payouts, teachers, role, payments, students, kasaAdj }),
             tab === "ogrhakedis" && React.createElement(OgrenciHakedisTab, { students, payments, lessons }),
             tab === "ocakdurum" && React.createElement(OcakDurumTab, { students, setStudents, payments, lessons, teachers, role }),
@@ -1142,7 +1145,7 @@ function App() {
                 ? React.createElement(UygunlukTab, { availability, setAvailability, teachers, lessons, students, onlyTeacherId: activeTeacherId })
                 : React.createElement(EmptyState, { text: "Öğretmen bulunamadı." })),
             tab === "ogretmen-hakedis" && (activeTeacherId
-                ? React.createElement(HakedisTab, { lessons, students, teachers, payouts, setPayouts, onlyTeacherId: activeTeacherId })
+                ? React.createElement(HakedisTab, { lessons, students, teachers, payouts, setPayouts, ensureWeekLessons, onlyTeacherId: activeTeacherId })
                 : React.createElement(EmptyState, { text: "Üstteki menüden bir öğretmen seçin." }))),
         React.createElement("footer", { className: "text-center text-xs py-8", style: { color: C.inkSoft } }, "Veriler gerçek zamanlı olarak ortak veritabanında saklanır — tüm cihazlarda anında senkronize olur.")));
 }
@@ -2858,8 +2861,9 @@ function buildHakedisRowChains(rows, allTeacherLessons) {
     return result;
 }
 
-function HakedisTab({ lessons, students, teachers, payouts, setPayouts, onlyTeacherId, canUnmark }) {
+function HakedisTab({ lessons, students, teachers, payouts, setPayouts, ensureWeekLessons, onlyTeacherId, canUnmark }) {
     const [weekKey, setWeekKey] = useState(currentWeekKey());
+    useEffect(() => { if (ensureWeekLessons && weekKey >= currentWeekKey()) ensureWeekLessons(weekKey); }, [weekKey, ensureWeekLessons]);
     const list = onlyTeacherId ? teachers.filter(t => t.id === onlyTeacherId) : teachers;
 
     function markPaidWithMethod(teacherId, total, method) {
