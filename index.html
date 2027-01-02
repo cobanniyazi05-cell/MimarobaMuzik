@@ -407,6 +407,11 @@ const TARIFF_CUTOFF = "2027-01-01";
 const UCRET_SERTIFIKA_ESKI = 6000;
 let TARIFF_LESSONS = [];                       // App her render'da günceller; tarife geçişi kullanılan / planlı ders sayısına ihtiyaç duyar
 let TARIFF_CACHE = { ref: null, map: {} };
+// Ayrılan öğrenci iadeleri (Giderler sekmesinden girilir: refundStudentId). App her render'da günceller; öğrencinin yatırdığı/alacağı tutardan düşülür.
+let REFUND_LIST = [];
+function setRefunds(expenses) { REFUND_LIST = (expenses || []).filter(e => e && e.refundStudentId && e.type !== "gelir"); }
+function studentRefunds(id) { return REFUND_LIST.filter(e => e.refundStudentId === id); }
+function studentRefundTotal(id) { return studentRefunds(id).reduce((a, e) => a + (Number(e.amount) || 0), 0); }
 function setTariffLessons(l) { l = l || []; if (TARIFF_CACHE.ref !== l) TARIFF_CACHE = { ref: l, map: {} }; TARIFF_LESSONS = l; }
 function isUsedLesson(l) { return l.status === "yapildi" || l.status === "mazeretsiz"; }
 function round2(x) { return Math.round(x * 100) / 100; }
@@ -511,7 +516,7 @@ function computePurchases(st, payments, extra, opts) {
     const adj = Number(st.creditAdjustment) || 0;
     function run(singleOld) {
         let pool = round2(Number(st.carryMoney) || 0), credits = 0;
-        const steps = [];
+        const steps = [], prices = [];
         pays.forEach(p => {
             pool = round2(pool + (Number(p.amount) || 0));
             const pd = p.date || "";
@@ -524,9 +529,14 @@ function computePurchases(st, payments, extra, opts) {
                     price = oldPos ? (pd < TARIFF_CUTOFF ? studentLessonPriceAt(st, pd) : ctx.pOld) : (pd < TARIFF_CUTOFF ? ctx.pNew : studentLessonPriceAt(st, pd));
                 } else price = studentLessonPriceAt(st, p.date);
                 if (!(price > 0) || pool + 1e-6 < price) break;
-                pool = round2(pool - price); credits++; gained++; spent += price;
+                pool = round2(pool - price); credits++; gained++; spent += price; prices.push(price);
             }
             steps.push({ payment: p, gained, price: gained ? spent / gained : studentLessonPriceAt(st, p.date), spent, pool, cum: credits });
+        });
+        // Ayrılan öğrenciye yapılan iadeler: önce artan paradan, yetmezse en son satın alınan derslerden düşülür
+        studentRefunds(st.id).forEach(rf => {
+            pool = round2(pool - (Number(rf.amount) || 0));
+            while (pool < -1e-6 && prices.length) { pool = round2(pool + prices.pop()); credits--; }
         });
         return { credits, leftover: pool, steps };
     }
@@ -542,7 +552,7 @@ function computePurchases(st, payments, extra, opts) {
 }
 function creditsFromAmount(st, total) { return Math.floor(total / studentLessonPrice(st) + 1e-9); }
 function studentPaymentsTotal(studentId, payments) {
-    return (payments || []).filter(p => p.studentId === studentId).reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+    return (payments || []).filter(p => p.studentId === studentId).reduce((sum, p) => sum + (Number(p.amount) || 0), 0) - studentRefundTotal(studentId);
 }
 function studentPaidCredits(st, payments) {
     if (!st) return 0;
@@ -952,6 +962,7 @@ function App() {
     }, [auth, teachers]);
 
     setTariffLessons(lessons);
+    setRefunds(expenses);
     const studentCredit = useCallback((studentId) => {
         const st = students.find(s => s.id === studentId);
         const paid = studentPaidCredits(st, payments);
@@ -1133,7 +1144,7 @@ function App() {
             tab === "dersler" && React.createElement(DersTakvimiTab, { availability, lessons, setLessons, students, ensureWeekLessons, teacherById, studentById, canMarkPas: true, isOwner: role === "kurucu", payouts, setPayouts, payments, actor }),
             tab === "odemeler" && React.createElement(OdemelerTab, { students, payments, setPayments, studentCredit, staff, role, lessons }),
             tab === "hakedis" && React.createElement(HakedisTab, { lessons, students, teachers, payouts, setPayouts, ensureWeekLessons, canUnmark: role === "kurucu" }),
-            tab === "giderler" && !auth.memur && React.createElement(GiderlerTab, { expenses, setExpenses, payouts, teachers, role, payments, students, kasaAdj }),
+            tab === "giderler" && !auth.memur && React.createElement(GiderlerTab, { expenses, setExpenses, payouts, teachers, role, payments, students, kasaAdj, studentCredit }),
             tab === "ogrhakedis" && React.createElement(OgrenciHakedisTab, { students, payments, lessons }),
             tab === "ocakdurum" && React.createElement(OcakDurumTab, { students, setStudents, payments, lessons, teachers, role }),
             tab === "uygunluk" && React.createElement(UygunlukTab, { availability, setAvailability, teachers, lessons, students, onlyTeacherId: null }),
@@ -1738,11 +1749,16 @@ function OgrencilerTab({ students, setStudents, teachers, payments, setPayments,
                     if (filter === "ayrildi") {
                         const bal = studentBalanceTL(s, payments, credit);
                         const absB = Math.abs(bal.balance);
+                        const debtN = credit < 0 ? Math.abs(credit) : 0;
                         const lessonsTxt = (bal.leftover < 0.5 && credit !== 0) ? Math.abs(credit) + " ders " : "";
-                        const subTxt = bal.leftover >= 0.5 ? React.createElement("div", { className: "text-xs", style: { color: C.inkSoft } }, "Kalan ödeme: " + fmtTLd(bal.leftover) + (bal.balance < -0.5 ? " (borçtan düşüldü)" : "")) : null;
+                        // Ayrılan öğrencinin kursa borcu: "x saat borcu var" + ayrıldığı tarihteki ders ücreti × ders sayısı
+                        const debtAmt = debtN * studentLessonPriceAt(s, s.leftDate || toISODate(new Date()));
+                        const subTxt = bal.leftover >= 0.5 ? React.createElement("div", { className: "text-xs", style: { color: C.inkSoft } }, "Kalan ödeme: " + fmtTLd(bal.leftover) + (bal.balance < -0.5 ? " (borçtan düşüldü; net borç " + fmtTL(absB) + ")" : "")) : null;
+                        const refundTxt = studentRefundTotal(s.id) > 0 ? React.createElement("div", { className: "text-xs", style: { color: C.inkSoft } }, "İade edilen: " + fmtTL(studentRefundTotal(s.id))) : null;
                         const balCell = s.rejoinedAs ? "Yeni kayda aktarıldı"
-                            : (bal.balance < -0.5 ? React.createElement("div", null, React.createElement(Pill, { tone: "danger" }, lessonsTxt + "borçlu (" + fmtTL(absB) + ")"), subTxt)
-                                : (bal.balance > 0.5 ? React.createElement("div", null, React.createElement(Pill, { tone: "success" }, lessonsTxt + "alacaklı (" + fmtTL(absB) + ")"), subTxt) : "Borcu / alacağı yok"));
+                            : (debtN > 0 ? React.createElement("div", null, React.createElement(Pill, { tone: "danger" }, debtN + " saat borcu var (" + fmtTL(debtAmt) + ")"), subTxt, refundTxt)
+                                : (bal.balance < -0.5 ? React.createElement("div", null, React.createElement(Pill, { tone: "danger" }, "borçlu (" + fmtTL(absB) + ")"), subTxt, refundTxt)
+                                : (bal.balance > 0.5 ? React.createElement("div", null, React.createElement(Pill, { tone: "success" }, lessonsTxt + "alacaklı (" + fmtTL(absB) + ")"), subTxt, refundTxt) : React.createElement("div", null, "Borcu / alacağı yok", refundTxt))));
                         return (React.createElement("tr", { key: s.id },
                             React.createElement(Td, null,
                                 React.createElement("button", { style: { textDecoration: "underline dotted", background: "none", border: "none", cursor: "pointer", color: C.ink, fontSize: 14, fontWeight: 600 }, onClick: () => setDetail(s.id) }, s.name),
@@ -1912,6 +1928,7 @@ function StudentDetailModal({ student, teacherName, payments, lessons, studentCr
             React.createElement(Row, { label: "Durum", value: student.status === "aktif" ? "Aktif" : "Ayrıldı" + (student.leftDate ? " (" + fmtDateTR(student.leftDate) + ")" : "") }),
             React.createElement(Row, { label: "Son Ödeme Tarihi", value: lastPayment ? fmtDateTR(lastPayment.date) : "Ödeme yok" }),
             credit !== null && React.createElement(Row, { label: "Ders Hakkı (güncel)", value: credit < 0 ? Math.abs(credit) + " ders borçlu" : credit + " ders hakkı" }),
+            studentRefunds(student.id).length ? React.createElement(Row, { label: "İade Edilen", value: studentRefunds(student.id).map(e => fmtDateTR(e.date) + " · " + fmtTL(e.amount)).join("; ") }) : null,
             Number(student.creditAdjustment) ? React.createElement(Row, { label: "Manuel Düzeltme", value: (Number(student.creditAdjustment) > 0 ? "+" : "") + Number(student.creditAdjustment) }) : null,
 
             React.createElement("div", { className: "pt-3 pb-1" },
@@ -3047,7 +3064,10 @@ function KasaLedgerCard({ title, subtitle, tone, ledger, rangeFrom, rangeTo, ran
                         React.createElement(Td, null)) : null))));
 }
 
-function GiderlerTab({ expenses, setExpenses, payouts, teachers, role, payments, students, kasaAdj }) {
+const GIDER_KATEGORILERI = [["kira", "Kira"], ["fatura", "Fatura"], ["aidat", "Aidat"], ["malzeme", "Malzeme"], ["iade", "Ayrılan öğrenci iadesi"], ["diger", "Diğer"]];
+function GiderlerTab({ expenses, setExpenses, payouts, teachers, role, payments, students, kasaAdj, studentCredit }) {
+    const [cat, setCat] = useState("kira");
+    const [refundStudent, setRefundStudent] = useState("");
     const [desc, setDesc] = useState("");
     const [amount, setAmount] = useState("");
     const [method, setMethod] = useState("nakit");
@@ -3061,17 +3081,33 @@ function GiderlerTab({ expenses, setExpenses, payouts, teachers, role, payments,
     const hideBank = role === "mudur";
     const [incomeMethod, setIncomeMethod] = useState(role === "mudur" ? "nakit" : "havale");
 
+    const refundSt = cat === "iade" ? (students || []).find(x => x.id === refundStudent) : null;
+    const refundInfo = refundSt ? (() => { const cr = studentCredit ? studentCredit(refundSt.id) : 0; return { credit: cr, bal: studentBalanceTL(refundSt, payments, cr).balance }; })() : null;
+
     function addExpense() {
-        if (!desc.trim() || !amount) return;
-        setExpenses([...expenses, { 
-            id: uid("gid"), 
-            type: "gider", 
-            method: hideBank ? "nakit" : (method || "nakit"), 
-            description: desc, 
-            amount: Number(amount), 
-            date 
-        }]);
-        setDesc(""); setAmount("");
+        if (!amount || !(Number(amount) > 0)) { alert("Tutar girin."); return; }
+        const catLabel = (GIDER_KATEGORILERI.find(c => c[0] === cat) || [])[1] || "";
+        let description = catLabel, extra = {};
+        if (cat === "diger") {
+            if (!desc.trim()) { alert("'Diğer' için açıklama yazın."); return; }
+            description = desc.trim();
+        } else if (cat === "iade") {
+            if (!refundSt) { alert("İadenin yapılacağı öğrenciyi seçin."); return; }
+            const alacak = refundInfo ? Math.max(0, refundInfo.bal) : 0;
+            if (Number(amount) > alacak + 0.5 && !confirm("İade tutarı (" + fmtTL(Number(amount)) + "), öğrencinin görünen alacağından (" + fmtTL(alacak) + ") fazla. Yine de kaydedilsin mi?")) return;
+            description = "Ayrılan öğrenci iadesi — " + refundSt.name;
+            extra = { refundStudentId: refundSt.id };
+        }
+        setExpenses([...expenses, Object.assign({
+            id: uid("gid"),
+            type: "gider",
+            category: cat,
+            method: hideBank ? "nakit" : (method || "nakit"),
+            description,
+            amount: Number(amount),
+            date
+        }, extra)]);
+        setDesc(""); setAmount(""); setRefundStudent("");
     }
 
     function addIncome() {
@@ -3154,7 +3190,13 @@ function GiderlerTab({ expenses, setExpenses, payouts, teachers, role, payments,
             React.createElement("div", { className: "grid md:grid-cols-5 gap-3 items-end" },
                 React.createElement("div", { className: "md:col-span-2" },
                     React.createElement("label", { style: labelStyle }, "Gider Açıklaması"),
-                    React.createElement("input", { style: inputStyle, type: "text", value: desc, onChange: e => setDesc(e.target.value), placeholder: "Kira, fatura, malzeme…" })),
+                    React.createElement("select", { style: inputStyle, value: cat, onChange: e => setCat(e.target.value) },
+                        GIDER_KATEGORILERI.map(c => React.createElement("option", { key: c[0], value: c[0] }, c[1]))),
+                    cat === "diger" && React.createElement("input", { style: Object.assign(Object.assign({}, inputStyle), { marginTop: 6 }), type: "text", value: desc, onChange: e => setDesc(e.target.value), placeholder: "Gider açıklamasını yazın…" }),
+                    cat === "iade" && React.createElement("select", { style: Object.assign(Object.assign({}, inputStyle), { marginTop: 6 }), value: refundStudent, onChange: e => setRefundStudent(e.target.value) },
+                        React.createElement("option", { value: "" }, "Öğrenci seçin…"),
+                        (students || []).slice().sort((a, b) => a.name.localeCompare(b.name, "tr")).map(x => React.createElement("option", { key: x.id, value: x.id }, x.name + (x.status === "ayrildi" ? " (ayrıldı)" : "")))),
+                    refundInfo && React.createElement("div", { className: "text-xs mt-1", style: { color: C.inkSoft } }, "Öğrencinin şu anki durumu: " + (refundInfo.bal > 0.5 ? "alacaklı " + fmtTL(refundInfo.bal) : (refundInfo.bal < -0.5 ? "borçlu " + fmtTL(Math.abs(refundInfo.bal)) : "borcu/alacağı yok")) + " • Girilen iade, öğrencinin yatırdığı ve alacağı tutardan düşülür.")),
                 React.createElement("div", null,
                     React.createElement("label", { style: labelStyle }, "Tutar (₺)"),
                     React.createElement("input", { style: inputStyle, type: "number", value: amount, onChange: e => setAmount(e.target.value) })),
@@ -3216,11 +3258,12 @@ function buildStudentEntitlement(st, payments, lessons) {
         const i = nextBucket();
         if (i === -1) debtItems.push(l); else { buckets[i].items.push(l); remaining[i]--; }
     });
-    const total = pays.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+    const refunded = studentRefundTotal(st.id);
+    const total = pays.reduce((sum, p) => sum + (Number(p.amount) || 0), 0) - refunded;
     const bought = cpAll.credits;
     const net = bought + adj - consumed.length;
     const leftover = cpAll.leftover;
-    return { buckets, remaining, debtItems, manualReduced, unappliedReduce, total, bought, adj, used: consumed.length, net, leftover };
+    return { buckets, remaining, debtItems, manualReduced, unappliedReduce, total, refunded, bought, adj, used: consumed.length, net, leftover };
 }
 
 function OgrenciHakedisTab({ students, payments, lessons }) {
@@ -3239,7 +3282,7 @@ function OgrenciHakedisTab({ students, payments, lessons }) {
         return React.createElement("div", { className: "mt-3 pt-3", style: { borderTop: "1px solid " + C.line } },
             React.createElement("div", { className: "text-xs mb-3", style: { color: C.inkSoft } },
                 "Güncel kursa kayıt ücreti " + fmtTL(studentRegFee(st)) + " (" + studentPackageSize(st) + " ders, ders başı " + fmtTLd(price) + ")" +
-                (feeHistoryOf(st).length > 1 ? " • Ücret geçmişi: " + feeHistoryOf(st).map(h => (h.date ? fmtDateTR(h.date) + " → " : "Kayıt → ") + fmtTL(h.fee)).join("; ") : "") + " • Toplam ödeme " + fmtTL(e.total) +
+                (feeHistoryOf(st).length > 1 ? " • Ücret geçmişi: " + feeHistoryOf(st).map(h => (h.date ? fmtDateTR(h.date) + " → " : "Kayıt → ") + fmtTL(h.fee)).join("; ") : "") + " • Toplam ödeme " + fmtTL(e.total) + (e.refunded ? " (iade edilen " + fmtTL(e.refunded) + " düşüldü)" : "") +
                 " → " + e.bought + " ders hakkı" + (e.adj ? " • Manuel düzeltme " + (e.adj > 0 ? "+" : "") + e.adj : "") +
                 " • Kullanılan " + e.used + " • "),
             React.createElement("div", { className: "mb-3" }, React.createElement(Pill, { tone: e.net < 0 ? "danger" : "success" }, e.net < 0 ? Math.abs(e.net) + " ders borçlu" : "Kalan ders hakkı: " + e.net),
