@@ -952,7 +952,7 @@ function App() {
     useEffect(() => {
         if (!auth) return;
         const validTabs = auth.role === "kurucu" ? ["panel", "personel", "ogrenciler", "dersler", "odemeler", "ocakdurum", "hakedis", "giderler", "rapor", "ogrhakedis", "uygunluk"]
-            : auth.role === "mudur" ? (auth.memur ? ["panel", "personel", "ogrenciler", "dersler", "uygunluk", "odemeler", "ocakdurum", "hakedis", "ogrhakedis"] : ["panel", "personel", "ogrenciler", "dersler", "uygunluk", "odemeler", "ocakdurum", "hakedis", "giderler", "rapor", "ogrhakedis"])
+            : auth.role === "mudur" ? (auth.memur ? ["panel", "personel", "ogrenciler", "dersler", "uygunluk", "odemeler", "ocakdurum", "hakedis", "giderler", "ogrhakedis"] : ["panel", "personel", "ogrenciler", "dersler", "uygunluk", "odemeler", "ocakdurum", "hakedis", "giderler", "rapor", "ogrhakedis"])
                 : ["ogretmen-dersler", "ogretmen-uygunluk", "ogretmen-hakedis"];
         if (!validTabs.includes(tab)) setTab(validTabs[0]);
     }, [auth]);
@@ -1105,7 +1105,7 @@ function App() {
         { k: "dersler", t: "Ders Takvimi" }, { k: "uygunluk", t: "Uygunluk Takvimi" }, { k: "odemeler", t: "Ödemeler" }, { k: "ocakdurum", t: "Ocak Durum" }, { k: "hakedis", t: "Hakedişler" },
         { k: "giderler", t: "Giderler & Harici Gelir" }, { k: "rapor", t: "Kâr/Zarar" }, { k: "ogrhakedis", t: "Öğrenci Hakediş" }
     ];
-    const TABS_MEMUR = TABS_MUDUR.filter(x => x.k !== "giderler" && x.k !== "rapor");
+    const TABS_MEMUR = TABS_MUDUR.filter(x => x.k !== "rapor");
     const TABS_OGRETMEN = [{ k: "ogretmen-dersler", t: "Derslerim" }, { k: "ogretmen-uygunluk", t: "Uygunluk Takvimi" }, { k: "ogretmen-hakedis", t: "Hakedişim" }];
     const tabs = role === "kurucu" ? TABS_KURUCU : role === "mudur" ? (auth.memur ? TABS_MEMUR : TABS_MUDUR) : TABS_OGRETMEN;
 
@@ -1144,7 +1144,7 @@ function App() {
             tab === "dersler" && React.createElement(DersTakvimiTab, { availability, lessons, setLessons, students, ensureWeekLessons, teacherById, studentById, canMarkPas: true, isOwner: role === "kurucu", payouts, setPayouts, payments, actor }),
             tab === "odemeler" && React.createElement(OdemelerTab, { students, payments, setPayments, studentCredit, staff, role, lessons }),
             tab === "hakedis" && React.createElement(HakedisTab, { lessons, students, teachers, payouts, setPayouts, ensureWeekLessons, canUnmark: role === "kurucu" }),
-            tab === "giderler" && !auth.memur && React.createElement(GiderlerTab, { expenses, setExpenses, payouts, teachers, role, payments, students, kasaAdj, studentCredit }),
+            tab === "giderler" && React.createElement(GiderlerTab, { expenses, setExpenses, payouts, teachers, role, payments, students, kasaAdj, studentCredit }),
             tab === "ogrhakedis" && React.createElement(OgrenciHakedisTab, { students, payments, lessons }),
             tab === "ocakdurum" && React.createElement(OcakDurumTab, { students, setStudents, payments, lessons, teachers, role }),
             tab === "uygunluk" && React.createElement(UygunlukTab, { availability, setAvailability, teachers, lessons, students, onlyTeacherId: null }),
@@ -3066,7 +3066,7 @@ function KasaLedgerCard({ title, subtitle, tone, ledger, rangeFrom, rangeTo, ran
 
 const GIDER_KATEGORILERI = [["kira", "Kira"], ["fatura", "Fatura"], ["aidat", "Aidat"], ["malzeme", "Malzeme"], ["iade", "Ayrılan öğrenci iadesi"], ["diger", "Diğer"]];
 function GiderlerTab({ expenses, setExpenses, payouts, teachers, role, payments, students, kasaAdj, studentCredit }) {
-    const [cat, setCat] = useState("kira");
+    const [cat, setCat] = useState(role === "mudur" ? "iade" : "kira");
     const [refundStudent, setRefundStudent] = useState("");
     const [desc, setDesc] = useState("");
     const [amount, setAmount] = useState("");
@@ -3081,10 +3081,16 @@ function GiderlerTab({ expenses, setExpenses, payouts, teachers, role, payments,
     const hideBank = role === "mudur";
     const [incomeMethod, setIncomeMethod] = useState(role === "mudur" ? "nakit" : "havale");
 
+    const KURUCU_MSG = "Seçtiğiniz bu gideri sadece kurucu girebilir (fiş ya da faturayı kendisine ibraz edebilirsiniz).";
+    function changeCat(v) {
+        if (role !== "kurucu" && v !== "iade") { alert(KURUCU_MSG); setCat("iade"); return; }
+        setCat(v);
+    }
     const refundSt = cat === "iade" ? (students || []).find(x => x.id === refundStudent) : null;
     const refundInfo = refundSt ? (() => { const cr = studentCredit ? studentCredit(refundSt.id) : 0; return { credit: cr, bal: studentBalanceTL(refundSt, payments, cr).balance }; })() : null;
 
     function addExpense() {
+        if (role !== "kurucu" && cat !== "iade") { alert(KURUCU_MSG); setCat("iade"); return; }
         if (!amount || !(Number(amount) > 0)) { alert("Tutar girin."); return; }
         const catLabel = (GIDER_KATEGORILERI.find(c => c[0] === cat) || [])[1] || "";
         let description = catLabel, extra = {};
@@ -3124,6 +3130,8 @@ function GiderlerTab({ expenses, setExpenses, payouts, teachers, role, payments,
     }
 
     function remove(id) { 
+        const ex = (expenses || []).find(e => e.id === id);
+        if (role !== "kurucu" && ex && ex.type !== "gelir" && !ex.refundStudentId) { alert("Bu gider kaydını sadece kurucu silebilir."); return; }
         if (confirm("Bu kaydı silmek istediğinize emin misiniz?")) {
             setExpenses(expenses.filter(e => e.id !== id)); 
         }
@@ -3190,7 +3198,7 @@ function GiderlerTab({ expenses, setExpenses, payouts, teachers, role, payments,
             React.createElement("div", { className: "grid md:grid-cols-5 gap-3 items-end" },
                 React.createElement("div", { className: "md:col-span-2" },
                     React.createElement("label", { style: labelStyle }, "Gider Açıklaması"),
-                    React.createElement("select", { style: inputStyle, value: cat, onChange: e => setCat(e.target.value) },
+                    React.createElement("select", { style: inputStyle, value: cat, onChange: e => changeCat(e.target.value) },
                         GIDER_KATEGORILERI.map(c => React.createElement("option", { key: c[0], value: c[0] }, c[1]))),
                     cat === "diger" && React.createElement("input", { style: Object.assign(Object.assign({}, inputStyle), { marginTop: 6 }), type: "text", value: desc, onChange: e => setDesc(e.target.value), placeholder: "Gider açıklamasını yazın…" }),
                     cat === "iade" && React.createElement("select", { style: Object.assign(Object.assign({}, inputStyle), { marginTop: 6 }), value: refundStudent, onChange: e => setRefundStudent(e.target.value) },
